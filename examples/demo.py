@@ -20,8 +20,12 @@ def run(workspace, *command):
 
 
 def fingerprint(workspace):
-    definition = (workspace / "check-definition.txt").read_bytes()
-    return "sha256:" + hashlib.sha256(definition).hexdigest()
+    inputs = {
+        name: hashlib.sha256((workspace / name).read_bytes()).hexdigest()
+        for name in ("check-definition.txt", f"{IDENT}.md", ".dotstop_extensions/validators.py")
+    }
+    encoded = json.dumps(inputs, sort_keys=True, separators=(",", ":")).encode()
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
 
 
 def setup(workspace, trudag):

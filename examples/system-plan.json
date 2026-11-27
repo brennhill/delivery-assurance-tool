@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "global_paths": ["shared", "assurance/system-plan.json"],
+  "systems": {
+    "billing": {
+      "workspace": "graphs/billing",
+      "policy": "graphs/billing/policy.json",
+      "decision": "merge",
+      "paths": ["src/billing", "assurance/billing"],
+      "depends_on": []
+    },
+    "checkout": {
+      "workspace": "graphs/checkout",
+      "policy": "graphs/checkout/policy.json",
+      "decision": "merge",
+      "paths": ["src/checkout", "assurance/checkout"],
+      "depends_on": ["billing"]
+    },
+    "media": {
+      "workspace": "graphs/media",
+      "policy": "graphs/media/policy.json",
+      "decision": "merge",
+      "paths": ["src/media", "assurance/media"],
+      "depends_on": []
+    }
+  }
+}

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -83,22 +84,34 @@ def run_trudag(command, workspace, log, timeout, results_path=None):
     name = " ".join(command[1:3] if command[1] == "manage" else command[1:2])
     try:
         with log.open("wb") as output:
-            result = subprocess.run(
+            with subprocess.Popen(
                 command,
                 cwd=workspace,
                 env=environment,
                 stdin=subprocess.DEVNULL,
                 stdout=output,
                 stderr=subprocess.STDOUT,
-                timeout=timeout,
-                check=False,
-            )
+                start_new_session=os.name == "posix",
+            ) as process:
+                try:
+                    status = process.wait(timeout=timeout)
+                except (subprocess.TimeoutExpired, KeyboardInterrupt):
+                    if os.name == "posix":
+                        try:
+                            os.killpg(process.pid, signal.SIGKILL)
+                        except ProcessLookupError:
+                            pass
+                    else:
+                        process.kill()
+                    raise
     except subprocess.TimeoutExpired:
         raise GateError(f"trudag {name} exceeded {timeout}s") from None
+    except KeyboardInterrupt:
+        raise GateError(f"trudag {name} was interrupted") from None
     except OSError:
         raise GateError(f"could not run trudag {name} in {str(workspace)!r}") from None
-    if result.returncode:
-        raise GateError(f"trudag {name} exited {result.returncode}, inspect the tool log")
+    if status:
+        raise GateError(f"trudag {name} exited {status}, inspect the tool log")
 
 
 def index_by_id(records, label):
@@ -196,8 +209,8 @@ class GateParser(argparse.ArgumentParser):
 
 def positive_int(value):
     number = int(value)
-    if number <= 0:
-        raise argparse.ArgumentTypeError("expected a positive integer")
+    if not 1 <= number <= 86400:
+        raise argparse.ArgumentTypeError("expected seconds from 1 through 86400")
     return number
 
 
@@ -208,7 +221,15 @@ def nonblank(value):
 
 
 def main(argv=None):
-    parser = GateParser(description=__doc__, allow_abbrev=False)
+    argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "systems":
+        from delivery_assurance_systems import main as systems_main
+
+        return systems_main(argv[1:])
+    parser = GateParser(
+        description=__doc__, allow_abbrev=False,
+        epilog="Use 'delivery-assurance systems --help' to verify independent application graphs.",
+    )
     parser.add_argument("--workspace", required=True, type=Path, help="trusted TSF Git checkout")
     parser.add_argument("--policy", required=True, type=Path, help="trusted versioned policy JSON")
     parser.add_argument("--decision", required=True, type=nonblank, help="policy decision to evaluate")
@@ -217,7 +238,12 @@ def main(argv=None):
     parser.add_argument("--log-dir", required=True, type=Path, help="parent directory for per-run logs")
     parser.add_argument("--trudag", default="trudag", help="trusted trudag executable (default: trudag on PATH)")
     parser.add_argument("--timeout", default=300, type=positive_int, help="seconds per trudag command (default: 300)")
-    args = parser.parse_args(argv)
+    return verify(parser.parse_args(argv))
+
+
+def verify(args, system=None):
+    def diagnostic(ident, status, message, log=None, evidence=None):
+        report(f"{system}/{ident}" if system else ident, status, message, log, evidence)
 
     log = None
     try:
@@ -243,10 +269,10 @@ def main(argv=None):
         scores = load_scores(dump_path)
         results = load_results(results_path)
     except GateError as error:
-        report(GATE, INCOMPLETE, str(error), log)
+        diagnostic(GATE, INCOMPLETE, str(error), log)
         return INCOMPLETE
     except OSError:
-        report(GATE, INCOMPLETE, f"could not initialize run logs in {str(args.log_dir)!r}")
+        diagnostic(GATE, INCOMPLETE, f"could not initialize run logs in {str(args.log_dir)!r}")
         return INCOMPLETE
 
     failures = set()
@@ -258,7 +284,7 @@ def main(argv=None):
         }
         status, message, evidence = check_evaluation(scores[ident], results[ident], scope)
         if status:
-            report(ident, status, message, log, evidence)
+            diagnostic(ident, status, message, log, evidence)
             failures.add(status)
     return min(failures, default=0)
 

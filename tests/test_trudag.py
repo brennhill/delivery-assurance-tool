@@ -1,15 +1,19 @@
 """Integration checks with the released Eclipse TSF CLI."""
 
+import json
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from examples import demo
 
 TRUDAG = shutil.which(os.environ.get("TRUDAG_TEST_CLI", "trudag"))
+if "TRUDAG_TEST_CLI" in os.environ and not TRUDAG:
+    raise RuntimeError("TRUDAG_TEST_CLI does not name an executable")
 
 
 @unittest.skipUnless(TRUDAG, "install trudag or set TRUDAG_TEST_CLI to run integration")
@@ -56,6 +60,29 @@ class TrudagTests(unittest.TestCase):
 
             demo.write_receipt(workspace, "pass", updated)
             gate(0)
+
+            other = root / "unaffected"
+            subprocess.run(["git", "clone", "-q", str(workspace), str(other)], check=True)
+            demo.write_receipt(other, "fail", updated)
+            plan = root / "plan.json"
+            plan.write_text(json.dumps({
+                "version": 1, "global_paths": [], "systems": {
+                    ident: {"workspace": str(location), "policy": str(policy), "decision": "merge",
+                            "paths": [ident], "depends_on": []}
+                    for ident, location in (("selected", workspace), ("unaffected", other))
+                },
+            }), encoding="utf-8")
+            system_logs = root / "system-logs"
+            systems = [sys.executable, str(demo.ROOT / "delivery_assurance.py"), "systems",
+                       "--plan", str(plan), "--candidate", demo.CANDIDATE, "--environment", demo.ENVIRONMENT,
+                       "--log-dir", str(system_logs), "--trudag", TRUDAG]
+            result = subprocess.run([*systems, "--system", "selected"], capture_output=True, text=True)
+            self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
+            run, = system_logs.iterdir()
+            self.assertFalse((run / "unaffected").exists())
+            result = subprocess.run([*systems, "--all"], capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("unaffected/EVAL-001 contradiction", result.stderr)
 
 
 if __name__ == "__main__":

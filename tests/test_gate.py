@@ -1,11 +1,16 @@
 """Exercise the CLI's exit codes, scoped result checks and tool isolation."""
 
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
+
+from examples import demo
 
 ROOT = Path(__file__).resolve().parents[1]
 FINGERPRINT = "sha256:" + "a" * 64
@@ -69,7 +74,7 @@ class GateTests(unittest.TestCase):
         data = {"version": 1, "decisions": {"merge": {ident: FINGERPRINT for ident in ids}}}
         self.policy.write_text(json.dumps(data))
 
-    def gate(self, scores=(), results=(), lint_exit=0, score_exit=0, *, dump=None, decision="merge"):
+    def gate(self, scores=(), results=(), lint_exit=0, score_exit=0, *, dump=None, decision="merge", timeout="300"):
         fixture = {
             "dump": json.dumps({"scores": scores}) if dump is None else dump,
             "results": None if results is None else "".join(json.dumps(row) + "\n" for row in results),
@@ -83,7 +88,7 @@ class GateTests(unittest.TestCase):
                 "--workspace", str(self.root), "--policy", str(self.policy),
                 "--decision", decision, "--candidate", CANDIDATE,
                 "--environment", ENVIRONMENT, "--log-dir", str(self.logs),
-                "--trudag", str(self.trudag),
+                "--trudag", str(self.trudag), "--timeout", timeout,
             ],
             capture_output=True, text=True, check=False,
         )
@@ -91,6 +96,35 @@ class GateTests(unittest.TestCase):
     def assert_status(self, result, status):
         self.assertEqual(result.returncode, status, result.stderr)
         self.assertEqual(result.stdout, "")
+
+    def test_unrepresentable_timeout_is_incomplete(self):
+        result = self.gate(timeout="1" * 400)
+        self.assert_status(result, 2)
+        self.assertIn("expected seconds", result.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
+    def test_timeout_stops_validator_children(self):
+        marker = self.root / "marker"
+        child = f"import time; from pathlib import Path; time.sleep(2); Path({str(marker)!r}).touch()"
+        self.trudag.write_text(f"#!{sys.executable}\nimport subprocess, sys, time\n"
+                              f"subprocess.Popen([sys.executable, '-c', {child!r}])\ntime.sleep(10)\n")
+        result = self.gate(timeout="1")
+        self.assert_status(result, 2)
+        self.assertIn("exceeded 1s", result.stderr)
+        time.sleep(1.3)
+        self.assertFalse(marker.exists())
+
+    def test_demo_fingerprint_covers_validator_and_statement(self):
+        workspace = self.root / "demo"
+        shutil.copytree(ROOT / "examples" / "tsf", workspace)
+        original = demo.fingerprint(workspace)
+        for relative in (".dotstop_extensions/validators.py", f"{demo.IDENT}.md"):
+            with self.subTest(relative=relative):
+                path = workspace / relative
+                text = path.read_text()
+                path.write_text(text + "\n")
+                self.assertNotEqual(demo.fingerprint(workspace), original)
+                path.write_text(text)
 
     def test_pass_is_quiet_and_preserves_dumps_and_raw_outputs(self):
         result = self.gate(

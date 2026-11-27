@@ -17,7 +17,7 @@ The wrapper supports Python 3.11+ and has no runtime Python dependencies. Instal
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.1.0'
+python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.2.0'
 python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb1953b568445ca246d2932c073b0b70f934'
 ```
 
@@ -45,6 +45,32 @@ delivery-assurance \
 ```
 
 The gate runs `trudag manage lint --fail-on-error` followed by `trudag score --validate --dump PATH` in the TSF checkout. Set `--timeout` to change the 300-second limit per command. Each run gets a fresh log directory containing the full merged stdout and stderr for each attempted command, the score dump, and any validator results. The gate reports only actionable failures to stderr, sorted by stable evaluation ID. Decision-wide failures use `@gate`. Where available, diagnostics include evidence and log locations.
+
+## Verify an application or selected systems
+
+An application can have several assurance graphs, one for each independently owned system or bounded context. Within a graph, the decision policy selects the required evaluations. `trudag` lints and scores the entire graph in that workspace. Give each system an independent TSF Git root to limit execution. An ordinary subdirectory inside a shared Git checkout resolves to the enclosing graph.
+
+Create a versioned [system plan](examples/system-plan.json) next to your trusted assurance workspaces. Give each system an independent `workspace`, a `policy` file, and a named `decision`. Workspace and policy paths resolve relative to the plan. The `paths` list maps source paths to the system that owns their assurance. Use literal repository-relative file or directory prefixes, with no trailing slash or glob. A path can belong to several systems. `depends_on` lists systems whose changes can affect this system. Include shared contracts, migrations, and cross-system behavior in the plan and in the appropriate graph policies.
+
+Use the [same install steps](#install) for all run modes. In the commands below, `PLAN` points to the trusted system plan, `REPO` to the application Git checkout, and `CANDIDATE` and `BASE` to the immutable Git commits supplied by CI. `BASE` should be the trusted baseline for your decision, such as the approved merge base or the deployed commit. Set `ENVIRONMENT` to the verification environment recorded by your validators and `LOGS` to the artifact directory for this job.
+
+```sh
+# Local investigation of one context. Repeat --system to select several.
+delivery-assurance systems --plan "$PLAN" --system billing \
+  --candidate "$CANDIDATE" --environment "$ENVIRONMENT" --log-dir "$LOGS"
+
+# CI check for a candidate and its downstream impact.
+delivery-assurance systems --plan "$PLAN" --repo "$REPO" --base "$BASE" \
+  --candidate "$CANDIDATE" --environment "$ENVIRONMENT" --log-dir "$LOGS"
+
+# Application-wide check, for example as a promotion decision.
+delivery-assurance systems --plan "$PLAN" --all \
+  --candidate "$CANDIDATE" --environment "$ENVIRONMENT" --log-dir "$LOGS"
+```
+
+In the example, a Billing change runs Billing and Checkout and skips the Media workspace. A Media change runs Media only. The comparison uses the two committed trees, and a move includes its old and new paths. A match in `global_paths`, an unmapped path, or an empty diff selects every system. Include the source locations that define your scope and assurance policies in `global_paths` so edits to those inputs trigger an application-wide check. Missing commit objects or invalid plans block the affected run.
+
+`--system` runs exactly the named contexts. Affected mode adds transitively downstream contexts before running the selected graphs. A partial pass provides evidence for the selected systems. Use `--all` when the decision requires a fresh application-wide check. Each invocation uses one expected candidate and environment for its selected systems. Use separate CI invocations when evidence is scoped to different environments. Selection and full tool logs are saved under `--log-dir`. On the terminal only failures appear, sorted by system and evaluation ID, with the same exit codes as the single-graph command. A verified contradiction takes precedence over incomplete evidence across selected systems. The cost of scoring depends on the selected graphs. Unselected graphs launch no `trudag` commands.
 
 ## Policy and validator results
 
