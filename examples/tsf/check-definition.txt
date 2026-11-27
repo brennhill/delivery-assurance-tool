@@ -1,0 +1,1 @@
+Run the readiness probe against the packaged application with all dependencies available.

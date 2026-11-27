@@ -1,0 +1,8 @@
+{
+  "version": 1,
+  "decisions": {
+    "merge": {
+      "EVAL-001": "sha256:fb5bac0e19b8c65ad6bfdd97e47eca0ced70be0584d770d498ae3f16ec2ba0ac"
+    }
+  }
+}

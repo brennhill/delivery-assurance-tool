@@ -1,0 +1,84 @@
+# Delivery Assurance Tool
+
+`delivery-assurance` gates a merge, rollout, or other delivery decision on the exact evaluation IDs declared in a policy. It runs strict graph lint and scored validation with the Eclipse Trustable Software Framework. Each required evaluation must have both a direct `trudag` score and a completed validator result scoped to the expected candidate, evaluation definition, and environment. [Eclipse TSF architecture](https://pages.eclipse.dev/eclipse/tsf/tsf/model/architecture.html)
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Every required evaluation passed. Both output streams are empty. |
+| 1 | At least one required evaluation recorded a verified contradiction. |
+| 2 | The decision is incomplete. Examples include a tool error, invalid policy, missing or duplicate entries, stale evidence, or a skipped evaluation. |
+
+Once both tool commands succeed and their output can be read, a verified contradiction takes precedence over incomplete evaluations. The gate reports both. A strict lint failure or unusable tool output blocks scoring or interpretation and returns 2. CI should block on either nonzero status.
+
+## Install
+
+The wrapper supports Python 3.11+ and has no runtime Python dependencies. Install it from the versioned Git release. Install the `trudag` CLI separately. The integration test uses Eclipse TSF tag `v2026.01.28-01` (`trustable` version `2026.1.28.post1`), tested with Python 3.12.
+
+```sh
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.1.0'
+python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb1953b568445ca246d2932c073b0b70f934'
+```
+
+From a source checkout, `python3 delivery_assurance.py --help` also works. Use `--trudag /absolute/path/to/trudag` if the trusted executable is outside your `PATH`. Pin the gate and TSF revisions in CI and validate upgrades against your graph.
+
+## Run locally
+
+From a source checkout, run the [synthetic example](examples/demo.py) with Git and `trudag` on `PATH`. The first command exits 0 with silent gate output. The second exits 1 and points to the demonstration evidence and raw score log.
+
+```sh
+python3 examples/demo.py "$(mktemp -d)/pass"
+python3 examples/demo.py "$(mktemp -d)/fail" --outcome fail
+```
+
+For an existing TSF Git checkout, use the same gate invocation locally and in CI.
+
+```sh
+delivery-assurance \
+  --workspace /trusted/assurance-case \
+  --policy /trusted/policies/delivery.json \
+  --decision merge \
+  --candidate "$EXPECTED_CANDIDATE" \
+  --environment "$EXPECTED_ENVIRONMENT" \
+  --log-dir /trusted/artifacts/delivery-assurance
+```
+
+The gate runs `trudag manage lint --fail-on-error` followed by `trudag score --validate --dump PATH` in the TSF checkout. Set `--timeout` to change the 300-second limit per command. Each run gets a fresh log directory containing the full merged stdout and stderr for each attempted command, the score dump, and any validator results. The gate reports only actionable failures to stderr, sorted by stable evaluation ID. Decision-wide failures use `@gate`. Where available, diagnostics include evidence and log locations.
+
+## Policy and validator results
+
+The [example policy](examples/policy.json) has integer `version` 1 and a `decisions` object. Each decision maps an explicit, nonempty set of evaluation IDs to trusted fingerprints in the form `sha256:<64 lowercase hex digits>`. Use normative leaf statements with direct validators. Derive each fingerprint from the inputs that define that evaluation, including its check implementation and relevant configuration or fixtures. Change the fingerprint when those inputs change, even if the statement ID stays the same.
+
+A trusted validator verifies evidence using the project's existing verifier. At the end of its evaluation, it appends a JSON line to the fresh path supplied by the gate in `DELIVERY_ASSURANCE_RESULTS_FILE`. Without that environment variable, a validator can still support standalone `trudag score` by returning its score as usual. The [synthetic validator](examples/tsf/.dotstop_extensions/validators.py) shows the append and score contract.
+
+```json
+{
+  "id": "EVAL-001",
+  "candidate": "demo-build-1701",
+  "fingerprint": "sha256:<evaluation definition digest>",
+  "environment": "demo-runner-image-v1",
+  "outcome": "pass",
+  "evidence": "artifact://demo/readiness-report.json"
+}
+```
+
+Append the object as one JSON line. Report `pass` or `fail` only after verifying a completed outcome against its underlying evidence. Include an evidence location the operator can inspect. Emit `skipped` or `incomplete` for those outcomes, or emit nothing when validation cannot complete. The candidate, fingerprint and environment must describe the **observed evidence**. Copying expected values into the result would defeat scope checking. An unchanged scope permits reuse of an already verified receipt when the project's evidence policy allows it.
+
+The gate expects an exact score of 1 for `pass` and 0 for `fail`, with score origin `Validator` or `Validator with References`. It requires exactly one score and one completion record for each required evaluation. `trudag` can exit 0 after a validator exception or when an evaluation scores zero, and evaluating or relinking a statement does not refresh its evidence.
+
+## CI/CD integration and trust boundary
+
+Run the gate as a required job or promotion step under a trusted workflow or deployment controller. Keep its exit status, and retain the entire log directory as a build artifact on both success and failure. Raw validator and tool logs inherit the sensitivity of the input evidence. Apply the same access controls and retention rules to the logs.
+
+Supply the policy, TSF checkout and its validator code, the expected immutable candidate identity, and the expected environment from a protected source outside candidate-controlled execution. The TSF checkout may be a separate repository from the candidate. Use the CI controller's resolved checkout identity or an immutable artifact digest for the candidate and an authoritative environment identifier for the execution context.
+
+Treat candidate-produced reports as inputs to verification. A trusted validator must verify their provenance, identity and result against a trusted producer or independently reproduce the check before it emits a completed result. Keep the trusted workspace, executable, environment, and run directory unwritable by candidate jobs and processes. The wrapper compares scope fields and outcomes, and does not authenticate an issuer, verify signatures, or isolate executed code. A plain receipt or CI exit code alone cannot establish evidence provenance.
+
+## Test
+
+```sh
+python3 -m unittest discover -s tests -v
+```
+
+With `trudag` on `PATH` or `TRUDAG_TEST_CLI` set to its executable, the suite also checks a real TSF graph. It exercises a fresh pass, a verified contradiction, a validator exception, and stale evidence after relinking.

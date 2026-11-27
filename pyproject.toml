@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "delivery-assurance-tool"
+version = "0.1.0"
+description = "Gate delivery decisions on required Eclipse TSF evaluations"
+readme = "README.md"
+requires-python = ">=3.11"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+
+[project.scripts]
+delivery-assurance = "delivery_assurance:main"
+
+[tool.setuptools]
+py-modules = ["delivery_assurance"]
