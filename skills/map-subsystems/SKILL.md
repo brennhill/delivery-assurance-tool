@@ -1,17 +1,17 @@
 ---
 name: map-subsystems
-description: Map an existing application into owned subsystems for assurance and affected CI checks. Use before onboarding the first subsystem or when its ownership, source paths, or dependencies change.
+description: Recursively map an application or one named subsystem into owned children for assurance and affected CI checks. Use before onboarding or when subsystem boundaries or dependencies change.
 license: Apache-2.0
 ---
 
 # Map subsystems
 
-Produce one versioned system plan for Delivery Assurance Tool and identify the first subsystem to onboard.
+Map the application or a named subsystem. Reuse the application's architecture index and versioned system plan. Keep the same plan when revisiting a branch.
 
-1. Find the source repository, established context names, public entry points, and existing plan. Reuse the existing plan when present. For each proposed subsystem, inspect one implementation owner, one caller, and one behavioral test or operating signal. Trace direct dependencies through public contracts, shared storage, job delivery, runtime configuration, or deployed services. Record uncertain edges separately for the owner to resolve.
-2. Ask the human which subsystem owns a concrete cross-boundary outcome and which consumers could break if its contract changed. Choose the example from the repository. Describe the observed flow and withhold your ownership recommendation until the human answers. If interaction is unavailable, leave the map pending and return the question.
-3. Compare their answer with the observed call path. Present the proposed systems, owners, direct edges, and one example of the checks a change would trigger. Ask the human to resolve disputed ownership and confirm the boundaries. Update the existing map after that confirmation.
-4. Use the [system-plan reference](references/system-plan.md) when writing or updating the plan. Keep one graph per owned subsystem. Each graph runs from its own Git root. Name mapped consumers in `depends_on` and use `global_paths` for shared or governance inputs that affect all systems.
-5. Walk through the expected selection for a subsystem change, a change to a shared input, and a change outside all mapped paths. When the mapped graphs and policies exist, run the relevant commands and report the observed selection from `selection.json`. For a fresh map, list which graph roots and policies still need to be created and keep application-wide enforcement pending.
+1. Resolve the requested root by its existing subsystem ID or context name. Default to the application root. For an isolated branch, read its parent boundary and the surrounding map only far enough to locate external producers and consumers.
+2. Discover the root's immediate children. For each proposed child, inspect one implementation owner, one caller, and one behavioral test or operating signal. Trace direct dependencies through public contracts, shared storage, job delivery, configuration, or deployed services. Keep cross-boundary edges visible even when the other end is outside the requested branch.
+3. Ask the human who owns one concrete cross-boundary outcome and which consumers could break if its contract changed. Describe the observed flow and invite their answer before showing your recommendation. Compare the answer with the call path. Present the immediate children, owners, direct edges, and one change that illustrates the resulting selection. Wait for their confirmation before updating the map. When interaction is unavailable, leave that layer pending and return the question.
+4. Record the confirmed parent and children in the existing architecture index. Recurse into each confirmed child that contains distinct outcomes worth verifying independently. Repeat steps 2 and 3 at that child. Stop at a boundary with one clear outcome owner, an entry point, and a way to verify it independently, or at the requested depth. Mark unresolved descendants pending so a later invocation can start there.
+5. Update the shared executable plan using the [system-plan reference](references/system-plan.md). Preserve the stable IDs and mappings for other branches. Check the routing for an internal change, a change that affects a consumer outside the branch, and a shared or unmapped change. When the required graphs and policies exist, save the observed selection from `selection.json`. Identify pending graph or policy setup.
 
-Hand off the confirmed subsystem ID, owner, entry point, direct dependencies, and a candidate guarantee to [onboard-subsystem-assurance](https://github.com/brennhill/delivery-assurance-tool/tree/main/skills/onboard-subsystem-assurance). Map shared dependencies now. Onboard one subsystem at a time.
+Return the branch's children in traversal order with their stable IDs, owners, entry points, dependencies, and candidate guarantees. Give the human the next confirmed subsystem for [onboard-subsystem-assurance](https://github.com/brennhill/delivery-assurance-tool/tree/main/skills/onboard-subsystem-assurance) and the next pending branch to map, if any. Use the same mapping skill again to start at any named child.

@@ -33,8 +33,8 @@ npx skills add brennhill/delivery-assurance-tool
 
 For manual installation, copy both skill directories into your assistant's project skills directory.
 
-1. Invoke [`map-subsystems`](skills/map-subsystems/SKILL.md) to confirm the owners, source paths, and dependency edges for the application system plan.
-2. Invoke [`onboard-subsystem-assurance`](skills/onboard-subsystem-assurance/SKILL.md) for one mapped subsystem. The owner works through a concrete failure scenario before the agent proposes a guarantee. The skill then guides the first executable claim and checks that a contradiction and stale evidence both block the gate.
+1. Invoke [`map-subsystems`](skills/map-subsystems/SKILL.md) at the application root or name a subsystem, such as Jobs. Confirm its immediate children and iterate down that branch. The shared system plan retains dependencies to consumers in other branches.
+2. Invoke [`onboard-subsystem-assurance`](skills/onboard-subsystem-assurance/SKILL.md) for one mapped subsystem, such as Job Recovery. The owner works through a concrete failure scenario before the agent proposes a guarantee. The skill then guides the first executable claim and checks that a contradiction and stale evidence both block the gate.
 
 The CLI and `trudag` use the [same install steps](#install). Begin with one locally runnable subsystem. Affected and full-application decisions require completed setup for every selected subsystem. Use your protected review workflow for decisions that change a guarantee or its required evidence.
 
