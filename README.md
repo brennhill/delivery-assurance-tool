@@ -23,6 +23,21 @@ python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb
 
 From a source checkout, `python3 delivery_assurance.py --help` also works. Use `--trudag /absolute/path/to/trudag` if the trusted executable is outside your `PATH`. Pin the gate and TSF revisions in CI and validate upgrades against your graph.
 
+## Onboard with agent skills
+
+Install the two [Agent Skills](https://agentskills.io/specification) from your application repository. The skills installer prompts for the target coding assistant. [Skills installer documentation](https://github.com/vercel-labs/skills#install-a-skill)
+
+```sh
+npx skills add brennhill/delivery-assurance-tool
+```
+
+For manual installation, copy both skill directories into your assistant's project skills directory.
+
+1. Invoke [`map-subsystems`](skills/map-subsystems/SKILL.md) to confirm the owners, source paths, and dependency edges for the application system plan.
+2. Invoke [`onboard-subsystem-assurance`](skills/onboard-subsystem-assurance/SKILL.md) for one mapped subsystem. The owner works through a concrete failure scenario before the agent proposes a guarantee. The skill then guides the first executable claim and checks that a contradiction and stale evidence both block the gate.
+
+The CLI and `trudag` use the [same install steps](#install). Begin with one locally runnable subsystem. Affected and full-application decisions require completed setup for every selected subsystem. Use your protected review workflow for decisions that change a guarantee or its required evidence.
+
 ## Run locally
 
 From a source checkout, run the [synthetic example](examples/demo.py) with Git and `trudag` on `PATH`. The first command exits 0 with silent gate output. The second exits 1 and points to the demonstration evidence and raw score log.
