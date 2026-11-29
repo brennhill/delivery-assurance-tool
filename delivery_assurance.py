@@ -226,9 +226,14 @@ def main(argv=None):
         from delivery_assurance_systems import main as systems_main
 
         return systems_main(argv[1:])
+    if argv and argv[0] == "criteria":
+        from delivery_assurance_criteria import main as criteria_main
+
+        return criteria_main(argv[1:])
     parser = GateParser(
         description=__doc__, allow_abbrev=False,
-        epilog="Use 'delivery-assurance systems --help' to verify independent application graphs.",
+        epilog="Use 'delivery-assurance systems --help' to verify independent application graphs and "
+        "'delivery-assurance criteria --help' to link requirement criteria to tests.",
     )
     parser.add_argument("--workspace", required=True, type=Path, help="trusted TSF Git checkout")
     parser.add_argument("--policy", required=True, type=Path, help="trusted versioned policy JSON")

@@ -16,3 +16,7 @@ Start with one subsystem from the approved system plan. If its ownership or depe
 6. Show the owner the observed counterexample and the evidence the gate used. Ask whether that evidence covers their decision and what material gap remains. Record the reviewed invariant, evidence policy, and rerun commands through the protected review workflow. Wire enforcement once the proof is repeatable and the owner authorizes it. Until then, report the local evidence and the pending approval or coverage gap.
 
 Every human decision comes from the human owner. The agent may prepare the record from their response. A protected review or authoritative approval record is required for material changes to a guarantee, its exceptions, or required evidence. Keep pending claims and evidence gaps visible.
+
+## Criteria-generated claims
+
+`delivery-assurance criteria --emit-tsf` turns a repository's documented success criteria into generated claims and leaf evaluations whose evidence is the linked tests. Those cover breadth: every stated criterion has a current test. This skill covers depth for the guarantees that matter most: an owner's prediction, a failure scenario and independent evidence. Keep interview-created claims as hand-written items; the generator never rewrites them. When an interview sharpens a generated criterion, change the requirement document and its tests, and regenerate, rather than editing the generated item.

@@ -17,7 +17,7 @@ The wrapper supports Python 3.11+ and has no runtime Python dependencies. Instal
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.2.0'
+python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.3.0'
 python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb1953b568445ca246d2932c073b0b70f934'
 ```
 
@@ -107,6 +107,60 @@ A trusted validator verifies evidence using the project's existing verifier. At 
 Append the object as one JSON line. Report `pass` or `fail` only after verifying a completed outcome against its underlying evidence. Include an evidence location the operator can inspect. Emit `skipped` or `incomplete` for those outcomes, or emit nothing when validation cannot complete. The candidate, fingerprint and environment must describe the **observed evidence**. Copying expected values into the result would defeat scope checking. An unchanged scope permits reuse of an already verified receipt when the project's evidence policy allows it.
 
 The gate expects an exact score of 1 for `pass` and 0 for `fail`, with score origin `Validator` or `Validator with References`. It requires exactly one score and one completion record for each required evaluation. `trudag` can exit 0 after a validator exception or when an evaluation scores zero, and evaluating or relinking a statement does not refresh its evidence.
+
+## Link requirement criteria to tests
+
+`delivery-assurance criteria` checks that every success criterion in your requirement documents has a stable ID and at least one test that proves it. It is a static scan with no subprocesses and no dependencies; on a repository with thousands of test files it runs in well under a second.
+
+In each document, criteria are the top-level list items under the `Success criteria` heading. Each one starts with an ID whose prefix is the document's file name (its slug) and whose number never changes:
+
+```markdown
+## Success criteria
+
+- **[notifications.SC1]** A user sees a new notification within five seconds.
+- **[notifications.SC2]** (pending: the delivery worker is not built yet) Failed deliveries retry.
+```
+
+Tests link to criteria in any of these forms. A test can name several IDs.
+
+```python
+@pytest.mark.criterion("notifications.SC1", "notifications.SC2")   # primary form for pytest
+def test_delivery(): ...
+
+def test_inbox():
+    """Criterion: notifications.SC1"""
+```
+
+```ts
+// criterion: notifications.SC1
+it("shows new notifications", () => { /* ... */ });
+```
+
+Register the pytest marker (`markers = ["criterion(id): success criterion this test proves"]`) if you run pytest with `--strict-markers`.
+
+| Finding | Meaning |
+| --- | --- |
+| `missing-id` | A criterion list item has no ID. |
+| `wrong-prefix` | The ID prefix is not the document's slug. |
+| `duplicate-id` | Two criteria share an ID, in one document or across documents. |
+| `unlinked` | No test links an active criterion. |
+| `pending-without-reason` | `(pending)` without `: <reason>`. Pending criteria with a reason are listed on stderr and do not fail. |
+| `unknown-id` | A test links an ID no criterion has. |
+| `unrecorded`, `changed`, `retired` | The criterion is new, its text changed under the same ID (a silent renumbering or rewording), or it was removed, compared with the committed lock file. Make the tests follow, then run `--write-lock`. |
+
+Exit 0 means clean, 1 means findings (printed to stderr), 2 means invalid configuration. The lock file (`criteria.lock.json` by default) records a digest of each criterion's text; commit it with the documents. `--no-lock` turns renumbering detection off.
+
+Configure paths with flags or a JSON file passed as `--config`, with the keys `docs`, `exclude`, `tests` (glob lists), `section`, `id_pattern` (a regex with a named group `id` and an optional group `slug`) and `lock`. In commit hooks, pass `--changed <paths>`: the command exits 0 at once unless a document, test or the lock changed, and otherwise scans everything.
+
+```sh
+delivery-assurance criteria --root . --config criteria.json --changed $(git diff --name-only --cached)
+```
+
+### Emit TSF claims from criteria
+
+`--emit-tsf DIR` writes one claim (`CRIT-<ID>.md`) and one leaf evaluation (`CRITEVAL-<ID>.md`) per active criterion into a TSF workspace. The evaluation lists the linked tests as evidence (`type: criterion_tests`) and references their files. Its configuration carries a fingerprint over the criterion text and the linked test files; `delivery_assurance_criteria.criterion_fingerprint` computes the same value for your trusted validator. With `--policy FILE [--decision merge]` the command also replaces the generated `CRITEVAL-*` entries of that decision with the current fingerprints, so editing a criterion or its tests makes old evidence stale at the gate.
+
+Generated files carry `generated-by: delivery-assurance criteria` in their front matter. Only those files are rewritten or removed; a hand-written claim with the same name stops the run with exit 2. The command prints the `trudag manage add-item`, `create-link` and `remove-item` commands for new and retired items; run them in the workspace to update the graph.
 
 ## CI/CD integration and trust boundary
 
