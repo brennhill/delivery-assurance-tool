@@ -188,6 +188,105 @@ class CriteriaTests(unittest.TestCase):
         (workspace / "CRIT-NOTIFICATIONS_SC1.md").write_text("---\nnormative: true\n---\n\nManual.\n")
         self.assertEqual(self.run_tool("--emit-tsf", str(workspace), lock=False)[0], 2)
 
+    # --- evidence manifest and decisions ---------------------------------------------------
+
+    MANIFEST = """version: 1
+checks:
+  - id: make-check  # the whole local gate
+    kind: gate
+    command: make check
+    lane: merge
+    proves: [notifications.SC1]
+  - id: smoke
+    kind: smoke
+    command: make release-smoke
+    lane: pre-release
+    proves:
+      - notifications.SC1
+"""
+
+    def test_a_declared_check_links_a_criterion(self):
+        self.write("tests/test_notifications.py", "")
+        self.write("assurance/evidence.yaml", self.MANIFEST)
+        code, out, err = self.run_tool("--json", lock=False)
+        self.assertEqual(code, 0, err)
+        checks = {c["id"]: c["checks"] for c in json.loads(out)["criteria"]}
+        self.assertEqual(checks["notifications.SC1"], ["make-check", "smoke"])
+
+    def test_json_manifest_and_custom_path(self):
+        self.write("tests/test_notifications.py", "")
+        manifest = {"version": 1, "checks": [{"id": "g", "kind": "ci-check", "command": "x", "lane": "push", "proves": ["notifications.SC1"]}]}
+        self.write("ev.json", json.dumps(manifest))
+        self.assertEqual(self.run_tool("--evidence", "ev.json", lock=False)[0], 0)
+
+    def test_manifest_rules(self):
+        bad = self.MANIFEST.replace("[notifications.SC1]", "[notifications.SC8]").replace("kind: smoke", "kind: manual")
+        bad += "  - id: make-check\n    kind: gate\n    command: make\n    lane: merge\n    proves: [notifications.SC1]\n"
+        bad += "  - id: half\n    kind: gate\n"
+        self.write("assurance/evidence.yaml", bad)
+        code, _, err = self.run_tool(lock=False)
+        self.assertEqual(code, 1)
+        for finding in ("unknown-id: notifications.SC8", "check-kind: smoke", "duplicate-check: make-check", "check-incomplete: half"):
+            self.assertIn(f"assurance/evidence.yaml: {finding}:", err)
+
+    def test_malformed_manifest_exits_2(self):
+        self.write("assurance/evidence.yaml", "checks:\n  id: no-dash\n")
+        self.assertEqual(self.run_tool(lock=False)[0], 2)
+
+    def test_decision_settles_a_criterion_when_its_record_exists(self):
+        self.write("tests/test_notifications.py", "")
+        self.write("docs/decisions/0001.md", "Approved.\n")
+        doc = DOC.replace("**[notifications.SC1]**", "**[notifications.SC1]** (decision: Brenn, 2026-11-28, docs/decisions/0001.md)")
+        self.write("docs/goals/notifications.md", doc)
+        code, out, err = self.run_tool("--json", lock=False)
+        self.assertEqual(code, 0, err)
+        decision = {c["id"]: c["decision"] for c in json.loads(out)["criteria"]}["notifications.SC1"]
+        self.assertEqual(decision, {"approver": "Brenn", "date": "2026-11-28", "record": "docs/decisions/0001.md"})
+        url = DOC.replace("**[notifications.SC1]**", "**[notifications.SC1]** (decision: Brenn, 2026-11-28, https://github.com/o/r/pull/1)")
+        self.write("docs/goals/notifications.md", url)
+        self.assertEqual(self.run_tool(lock=False)[0], 0)
+
+    def test_decision_needs_all_fields_and_an_existing_record(self):
+        self.write("tests/test_notifications.py", "")
+        for body, finding in (("Brenn, 2026-11-28, docs/missing.md", "decision-record-missing"),
+                              ("Brenn, yesterday, docs/missing.md", "decision-incomplete"),
+                              ("", "decision-incomplete")):
+            marker = f"(decision: {body})" if body else "(decision)"
+            self.write("docs/goals/notifications.md", DOC.replace("**[notifications.SC1]**", f"**[notifications.SC1]** {marker}"))
+            self.assert_finding(finding, "notifications.SC1")
+
+    def test_emit_tsf_for_checks_and_recorded_results(self):
+        from delivery_assurance_criteria import Config, check_result, scan
+        self.write("tests/test_notifications.py", "")
+        self.write("assurance/evidence.yaml", self.MANIFEST)
+        workspace = self.root / "tsf"
+        code, _, err = self.run_tool("--emit-tsf", str(workspace), lock=False)
+        self.assertEqual(code, 0, err)
+        leaf = (workspace / "CRITEVAL-NOTIFICATIONS_SC1.md").read_text()
+        self.assertIn("type: criterion_evidence", leaf)
+        self.assertIn('command: "make check"', leaf)
+        self.assertIn("assurance/results/make-check.json", leaf)
+        report = scan(Config(root=self.root, lock=None))
+        check = report.checks["make-check"]
+        self.assertEqual(check_result(self.root, "assurance/results", check, "abc"), "incomplete")  # absent
+        self.write("logs/check.log", "all green\n")
+        code, _, err = self.run_tool("--record-check", "make-check", "--candidate", "abc", "--exit-code", "0",
+                                     "--log", str(self.root / "logs/check.log"), lock=False)
+        self.assertEqual(code, 0, err)
+        self.assertEqual(check_result(self.root, "assurance/results", check, "abc"), "pass")
+        self.assertEqual(check_result(self.root, "assurance/results", check, "def"), "incomplete")  # other candidate
+        self.write("logs/check.log", "edited\n")
+        self.assertEqual(check_result(self.root, "assurance/results", check, "abc"), "incomplete")  # log changed
+        self.run_tool("--record-check", "make-check", "--candidate", "abc", "--exit-code", "2",
+                      "--log", str(self.root / "logs/check.log"), lock=False)
+        self.assertEqual(check_result(self.root, "assurance/results", check, "abc"), "fail")
+        changed = scan(Config(root=self.root, lock=None))
+        self.write("assurance/evidence.yaml", self.MANIFEST.replace("make check", "make check-all"))
+        changed = scan(Config(root=self.root, lock=None)).checks["make-check"]
+        self.assertEqual(check_result(self.root, "assurance/results", changed, "abc"), "incomplete")  # declaration moved
+        self.assertEqual(self.run_tool("--record-check", "nope", "--candidate", "a", "--exit-code", "0",
+                                       "--log", str(self.root / "logs/check.log"), lock=False)[0], 2)
+
     def test_scan_is_fast(self):
         for index in range(300):
             self.write(f"tests/test_bulk_{index}.py", PY_TEST * 20)

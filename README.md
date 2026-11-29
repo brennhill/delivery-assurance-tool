@@ -17,7 +17,7 @@ The wrapper supports Python 3.11+ and has no runtime Python dependencies. Instal
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.3.0'
+python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.3.1'
 python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb1953b568445ca246d2932c073b0b70f934'
 ```
 
@@ -136,6 +136,23 @@ def test_inbox():
 it("shows new notifications", () => { /* ... */ });
 ```
 
+A criterion can also be proved by a **named check** or settled by a **recorded decision**.
+
+Declare checks in an evidence manifest (`assurance/evidence.yaml` by default, `--evidence` or the `evidence` setting to change it). It is JSON or this small YAML subset: top-level `key: value` pairs and a `checks:` list whose values are scalars, inline lists or block lists of scalars.
+
+```yaml
+version: 1
+results: assurance/results        # where recorded runs live (default)
+checks:
+  - id: make-check
+    kind: gate                     # gate | smoke | ci-check
+    command: make check            # the exact command or make target
+    lane: merge
+    proves: [goal.SC6]
+```
+
+A decision goes right after the ID: `**[schema.SC6]** (decision: Brenn, 2026-11-28, https://github.com/org/repo/pull/12)`. The record is a URL or a repository file; a file must exist. A URL is checked for form only, since the scan never uses the network. A decided criterion needs no test and is counted on stderr.
+
 Register the pytest marker (`markers = ["criterion(id): success criterion this test proves"]`) if you run pytest with `--strict-markers`.
 
 | Finding | Meaning |
@@ -145,7 +162,9 @@ Register the pytest marker (`markers = ["criterion(id): success criterion this t
 | `duplicate-id` | Two criteria share an ID, in one document or across documents. |
 | `unlinked` | No test links an active criterion. |
 | `pending-without-reason` | `(pending)` without `: <reason>`. Pending criteria with a reason are listed on stderr and do not fail. |
-| `unknown-id` | A test links an ID no criterion has. |
+| `unknown-id` | A test or a declared check names an ID no criterion has. |
+| `check-incomplete`, `check-kind`, `duplicate-check` | A check lacks one of `id`, `kind`, `command`, `lane`, `proves`; has another kind; or reuses an id. A malformed manifest exits 2. |
+| `decision-incomplete`, `decision-record-missing` | A decision lacks approver, ISO date or record, or its record file does not exist. |
 | `unrecorded`, `changed`, `retired` | The criterion is new, its text changed under the same ID (a silent renumbering or rewording), or it was removed, compared with the committed lock file. Make the tests follow, then run `--write-lock`. |
 
 Exit 0 means clean, 1 means findings (printed to stderr), 2 means invalid configuration. The lock file (`criteria.lock.json` by default) records a digest of each criterion's text; commit it with the documents. `--no-lock` turns renumbering detection off.
@@ -159,6 +178,15 @@ delivery-assurance criteria --root . --config criteria.json --changed $(git diff
 ### Emit TSF claims from criteria
 
 `--emit-tsf DIR` writes one claim (`CRIT-<ID>.md`) and one leaf evaluation (`CRITEVAL-<ID>.md`) per active criterion into a TSF workspace. The evaluation lists the linked tests as evidence (`type: criterion_tests`) and references their files. Its configuration carries a fingerprint over the criterion text and the linked test files; `delivery_assurance_criteria.criterion_fingerprint` computes the same value for your trusted validator. With `--policy FILE [--decision merge]` the command also replaces the generated `CRITEVAL-*` entries of that decision with the current fingerprints, so editing a criterion or its tests makes old evidence stale at the gate.
+
+A criterion proved by checks gets an evaluation of type `criterion_evidence` that lists each check with its recorded-result path. Record each run where the check executes:
+
+```sh
+make check > check.log 2>&1; status=$?
+delivery-assurance criteria --record-check make-check --candidate "$(git rev-parse HEAD)" --exit-code $status --log check.log
+```
+
+The record holds the check's declaration, the candidate, the exit code and the log's fingerprint. `delivery_assurance_criteria.check_result(root, results, check, candidate)` gives your trusted validator `pass`, `fail` or `incomplete`. An absent record, another candidate, a changed declaration or a log that no longer matches its fingerprint is `incomplete`, so stale evidence never passes. Decided and pending criteria get no evaluation.
 
 Generated files carry `generated-by: delivery-assurance criteria` in their front matter. Only those files are rewritten or removed; a hand-written claim with the same name stops the run with exit 2. The command prints the `trudag manage add-item`, `create-link` and `remove-item` commands for new and retired items; run them in the workspace to update the graph.
 
