@@ -370,6 +370,9 @@ def outcome_evidence(configuration: dict[str, yaml]) -> tuple[float, list[Except
                    'media': {'paths': ['src/media.py'], 'depends_on': []}}
         selected, _ = select_affected(admission, inventory, lock, findings, systems, [], ['src/warehouse.py'])
         self.assertEqual(set(selected.operations), {'orders.create'})
+        from delivery_assurance_outcome_evidence import complete
+        with self.assertRaisesRegex(GateError, 'full approved inventory'):
+            complete(selected, 'candidate', {}, ())
         selected, _ = select_affected(admission, inventory, lock, findings, systems, [], ['src/media.py'])
         self.assertEqual(selected.operations, {})
         with self.assertRaisesRegex(GateError, 'no enrolled'):
@@ -397,12 +400,23 @@ def outcome_evidence(configuration: dict[str, yaml]) -> tuple[float, list[Except
         fingerprint = 'sha256:' + 'a' * 64
         approved = ApprovedInput('protected-fixture', fingerprint, fingerprint, {'orders': 'git:fixture'})
         inputs = ExecutionInputs(scope.candidate, scope.environment, fingerprint, fingerprint, approved.candidate_components)
-        for variant, oracle, expected in [('strict', 'delivered == "expected"', 'pass'),
-                                          ('wrong-accepted', 'delivered in ("expected", "wrong")', 'fail')]:
+        for variant, oracle, expected in [('strict', 'order["result"] == "expected"', 'pass'),
+                                          ('wrong-accepted', 'order["result"] in ("expected", "wrong")', 'fail')]:
             self.write('tests/test_orders.py', f'''import pytest
+
+def create_order(force_wrong):
+    # A successful operation can still deliver an incorrect business result.
+    return dict(state="succeeded", order_id="order-1", result="wrong" if force_wrong else "expected")
+
+@pytest.fixture
+def order(request):
+    actual = create_order(request.param)
+    assert (actual["state"], actual["order_id"]) == ("succeeded", "order-1")
+    return actual
+
 @pytest.mark.criterion("orders.SC1")
-@pytest.mark.parametrize("delivered", ["expected", "wrong"], ids=["correct", "wrong"])
-def test_order(delivered):
+@pytest.mark.parametrize("order", [False, True], ids=["correct", "wrong"], indirect=True)
+def test_order(order):
     assert {oracle}
 ''')
             admission = self.admit(approved_profile=profile)
@@ -419,3 +433,40 @@ def test_order(delivered):
             resolver = ProtectedFileEvidence(admission, store, {(scope, name): approved for name in ('merge', 'merge-bad')},
                                               60, lambda: datetime.now(timezone.utc))
             self.assertEqual(verify_phase(admission, scope, resolver).status, 'incomplete')
+
+    def test_affected_paths_must_be_normalized_and_declarations_trigger_all(self):
+        from delivery_assurance_outcomes import select_affected, contract_lock
+        self.catalog['operations']['orders.create']['anchors'] = ['./src/orders.py']
+        with self.assertRaisesRegex(GateError, 'normalized'):
+            self.admit()
+        self.catalog['operations']['orders.create']['anchors'] = ['src/orders.py']
+        for proof in self.proofs.values():
+            proof['definition_files'] = ['./tests/test_orders.py']
+        with self.assertRaisesRegex(GateError, 'normalized'):
+            self.admit()
+        for proof in self.proofs.values():
+            proof['definition_files'] = ['tests/test_orders.py']
+        admission = self.admit()
+        systems = {'orders': {'paths': ['src/orders.py'], 'depends_on': []},
+                   'config': {'paths': ['contract.json'], 'depends_on': []}}
+        selected, reason = select_affected(admission, {'version': 1, 'operations': {'orders.create': 'orders'}},
+                                          contract_lock(admission), {'version': 1, 'open': []}, systems, [], ['contract.json'])
+        self.assertEqual(set(selected.operations), {'orders.create'})
+        self.assertEqual(reason, 'outcome declaration changed')
+
+    def test_exact_native_adapter_refuses_nonsemantic_failure(self):
+        from delivery_assurance_outcome_native import exact_outcome
+        selector = 'tests/test_orders.py::test_order[wrong]'
+        events = [{'selector': selector, 'phase': phase, 'outcome': 'passed', 'assertion_failure': False, 'xfail': False}
+                  for phase in ('setup', 'call', 'teardown')]
+        events[1].update(outcome='failed', assertion_failure=True)
+        def report(exit_code=1):
+            return json.dumps({'version': 1, 'events': events, 'exit_code': exit_code}).encode()
+        self.assertEqual(exact_outcome(report(), selector, 1), 'fail')
+        events[1]['assertion_failure'] = False
+        with self.assertRaisesRegex(GateError, 'did not complete'):
+            exact_outcome(report(), selector, 1)
+        events[0].update(outcome='failed', assertion_failure=True)
+        events[1]['assertion_failure'] = True
+        with self.assertRaisesRegex(GateError, 'setup/teardown'):
+            exact_outcome(report(), selector, 1)

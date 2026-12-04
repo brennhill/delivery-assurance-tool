@@ -156,6 +156,8 @@ class Admission:
     profile_digest: str
     anchors: dict[str, tuple[str, ...]]
     proof_inputs: dict[str, dict[str, str]]
+    declaration_paths: tuple[str, ...]
+    full_inventory: bool = True
 
 
 PILOT_PROFILE = 'deterministic-pilot-v1'
@@ -223,9 +225,9 @@ def proof_definition(value, profile):
     prose(value['selector'])
     for key in ('criteria', 'assertions', 'observes', 'dependencies', 'fixtures'):
         result[key] = identifiers(value[key])
+    from delivery_assurance_systems import prefixes
     require(isinstance(value['definition_files'], list) and value['definition_files'], 'missing proof definition files')
-    for path in value['definition_files']:
-        prose(path)
+    prefixes(value['definition_files'], 'proof definition files')
     require(len(set(value['definition_files'])) == len(value['definition_files']), 'duplicate definition file')
     result['definition_files'] = sorted(value['definition_files'])
     if 'requires' in value:
@@ -305,6 +307,7 @@ def contract_definition(raw, operation, owner, phases, proofs, report, profile):
             definition = proof_link(proof, assertion, clause, proofs, paired['decision'], 'negative-control')
             require(definition['control']['against'] == against and definition['scenario'] != paired['scenario'], f'{proof}: invalid counterexample')
             require(definition['observes'] == paired['observes'], f'{proof}: mismatched control boundaries')
+            require(definition.get('requires', ()) == paired.get('requires', ()), f'{proof}: mismatched control capabilities')
             qualified.add((against, assertion))
         require(qualified == positive, f'{key}: unqualified positive assertion')
         clauses[key] = clause
@@ -331,10 +334,14 @@ def load_catalog(path, root, report: Report, phases=('merge', 'pre-release'), pl
     require(catalog['profile'] == profile['id'], 'unapproved/unsupported profile')
     phases = profile['phases']
     require(catalog['exclusions'] == [], 'exclusions require protected approval integration')
+    from delivery_assurance_systems import prefixes
     proofs = {}
+    declarations = [path.resolve()]
     require(isinstance(catalog['proof_registries'], list) and catalog['proof_registries'], 'missing proof registries')
     for location in catalog['proof_registries']:
-        registry = versioned(read_document(contained(path.parent, location)), ('proofs',))
+        registry_path = contained(path.parent, location)
+        declarations.append(registry_path)
+        registry = versioned(read_document(registry_path), ('proofs',))
         for key, value in named(registry['proofs']).items():
             require(key not in proofs, f'duplicate proof {key}')
             proofs[key] = proof_definition(value, profile)
@@ -369,13 +376,17 @@ def load_catalog(path, root, report: Report, phases=('merge', 'pre-release'), pl
         mapping(entry, ('system', 'contract', 'anchors'))
         owner = ident(entry['system'])
         require(isinstance(entry['anchors'], list) and entry['anchors'], f'{operation}: missing anchors')
+        prefixes(entry['anchors'], f'{operation} anchors')
         for anchor in entry['anchors']:
             contained(root, anchor)
         require(len(set(entry['anchors'])) == len(entry['anchors']), 'duplicate operation anchor')
         anchors[operation] = tuple(sorted(entry['anchors']))
-        raw = read_document(contained(path.parent, entry['contract']))
+        contract_path = contained(path.parent, entry['contract'])
+        declarations.append(contract_path)
+        raw = read_document(contract_path)
         operations[operation] = contract_definition(raw, operation, owner, phases, proofs, report, profile)
-    return Admission(operations, proofs, tuple(sorted(missing)), fingerprints, {key: value.digest for key, value in report.criteria.items()}, tuple(phases), digest(profile, 'profile'), anchors, proof_inputs)
+    return Admission(operations, proofs, tuple(sorted(missing)), fingerprints, {key: value.digest for key, value in report.criteria.items()}, tuple(phases), digest(profile, 'profile'), anchors, proof_inputs,
+                     tuple(sorted({path.relative_to(root.resolve()).as_posix() for path in declarations if path.is_relative_to(root.resolve())})))
 
 
 
@@ -392,6 +403,7 @@ def admit(admission, inventory, approved_lock, findings):
     Scope of this pilot is the full inventory; exclusions, partial selection and
     additional capabilities require a future protected profile implementation.
     """
+    require(admission.full_inventory, 'full approved inventory required for admission')
     versioned(inventory, ('operations',))
     operations = named(inventory['operations'])
     require(set(operations) == set(admission.operations), 'inventory and active contracts differ')
@@ -416,6 +428,9 @@ def select_affected(admission, inventory, approved_lock, findings, systems, glob
     require({contract['owner'] for contract in admission.operations.values()} <= systems.keys(), 'unknown operation owner in system plan')
     selected, reason = affected(systems, globals_, changes)
     owners = set(selected)
+    if set(changes) & set(admission.declaration_paths):
+        owners = set(systems)
+        reason = 'outcome declaration changed'
     def touches(path, prefix):
         return path == prefix or path.startswith(prefix + '/')
     operations = {}
@@ -429,7 +444,8 @@ def select_affected(admission, inventory, approved_lock, findings, systems, glob
             operations[name] = contract
     # Empty selection is not a verified outcome. The caller can separately decide
     # whether its ordinary system gate has any enrolled operations to evaluate.
-    return replace(admission, operations=operations, anchors={key: admission.anchors[key] for key in operations}), reason
+    return replace(admission, operations=operations, anchors={key: admission.anchors[key] for key in operations},
+                   full_inventory=False), reason
 
 
 def plan_jobs(admission: Admission, phase, candidate, environment):

@@ -44,6 +44,7 @@ def verify_phase(admission: Admission, scope: PhaseScope, trusted: TrustedEviden
 
 def complete(admission: Admission, candidate: str, environments, decisions):
     """Aggregate exact integrated candidate results, never reclassifying stale evidence."""
+    require(admission.full_inventory, 'full approved inventory required for completion')
     require(set(environments) == set(admission.phases), 'missing/unknown completion phase')
     require(len(decisions) == len(admission.phases), 'missing/duplicate completion result')
     by_phase = {result.scope.decision: result for result in decisions}
