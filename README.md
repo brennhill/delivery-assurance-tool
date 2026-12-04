@@ -12,7 +12,7 @@ Once both tool commands succeed and their output can be read, a verified contrad
 
 ## Install
 
-The wrapper supports Python 3.11+ and has no runtime Python dependencies. Install it from the versioned Git release. Install the `trudag` CLI separately. The integration test uses Eclipse TSF tag `v2026.01.28-01` (`trustable` version `2026.1.28.post1`), tested with Python 3.12.
+The wrapper supports Python 3.11+ and uses PyYAML for strict Outcome Contract authoring (legacy gate commands remain standard-library-only). Install it from the versioned Git release. Install the `trudag` CLI separately. The integration test uses Eclipse TSF tag `v2026.01.28-01` (`trustable` version `2026.1.28.post1`), tested with Python 3.12.
 
 ```sh
 python3.12 -m venv .venv
@@ -205,3 +205,49 @@ python3 -m unittest discover -s tests -v
 ```
 
 With `trudag` on `PATH` or `TRUDAG_TEST_CLI` set to its executable, the suite also checks a real TSF graph. It exercises a fresh pass, a verified contradiction, a validator exception, and stale evidence after relinking.
+
+## Outcome Contracts (deterministic pilot)
+
+The native [Outcome Contracts proposal](docs/OUTCOME-CONTRACTS-PROPOSAL.md) describes
+protected owner-local declarations for observable business operations. The initial
+runtime implements strict YAML/JSON authoring, explicit clause/criterion/native proof
+bindings, phase-specific positive and negative controls, scenario/effect coverage,
+scoped proof-definition digests, job-plan and policy-delta previews, evaluation of
+observations provided by a trusted caller, exact inventory/lock/findings admission,
+and a protected-adapter API for phase aggregation and TSF validator results. YAML declarations use the maintained
+PyYAML parser with strict scalar and mapping rules; the legacy flat evidence-manifest
+parser is unchanged.
+
+```sh
+delivery-assurance outcomes plan --catalog outcomes/catalog.yaml --root .
+delivery-assurance outcomes lock --catalog outcomes/catalog.yaml --root .
+delivery-assurance outcomes admit --catalog outcomes/catalog.yaml --root . \
+  --inventory "$PROTECTED_INVENTORY" --approved-lock "$APPROVED_LOCK" --findings "$PROTECTED_FINDINGS"
+delivery-assurance outcomes jobs --catalog outcomes/catalog.yaml --root . \
+  --decision merge --candidate "$CANDIDATE" --environment "$ENVIRONMENT"
+delivery-assurance outcomes compile --catalog outcomes/catalog.yaml --root . --decision merge
+```
+
+These commands do **not** claim delivery verification. `plan` reports missing native
+selectors; `jobs` and `compile` reject them. The opt-in catalog profile is
+`deterministic-pilot-v1`, not the proposed complete integrated product profile. The
+Python API `evaluate_clause` consumes observations independently attested by a
+protected caller; constructing an `ObservedAssertion` from candidate-owned JSON is
+not authentication. No command promotes test output into a trusted observation.
+`policy_delta` preserves unrelated policy entries and refuses implicit retirement or
+changed protected leaf fingerprints. It is a preview, not graph publication.
+
+The `lock` command previews the complete definition lock, not an approval. `admit`
+requires a protected inventory (map of operation IDs to owner IDs), the externally
+approved lock, and a fresh findings document (an empty `open` list for this pilot).
+The protected controller can use `delivery_assurance_outcome_evidence.verify_phase`,
+`complete` and `leaf_validator` for exact phase evidence and standard TSF completion
+records.
+
+Still required before full protected product enrollment: extensible profile obligations,
+capabilities and approved dispositions; concrete protected runner/receipt adapter
+with independently verified artifacts and freshness; automated generated graph
+publication/reconciliation and lint; system impact selection and semantic-finding
+workflow. No existing
+criteria or system decisions are altered by this pilot. Do not require it as a
+replacement for an existing release gate until those safeguards exist.

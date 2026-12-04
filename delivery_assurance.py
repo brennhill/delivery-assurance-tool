@@ -222,6 +222,10 @@ def nonblank(value):
 
 def main(argv=None):
     argv = sys.argv[1:] if argv is None else argv
+    if argv and argv[0] == "outcomes":
+        from delivery_assurance_outcomes import main as outcomes_main
+
+        return outcomes_main(argv[1:])
     if argv and argv[0] == "systems":
         from delivery_assurance_systems import main as systems_main
 
