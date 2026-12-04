@@ -43,10 +43,10 @@ class OutcomeTests(unittest.TestCase):
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
 
-    def admit(self, planning=False):
+    def admit(self, planning=False, approved_profile=None):
         for name, value in [('catalog', self.catalog), ('contract', self.contract), ('proofs', {'version': 1, 'proofs': self.proofs})]:
             self.write(name + '.json', json.dumps(value))
-        return load_catalog(self.root / 'catalog.json', self.root, scan(Config(self.root)), planning=planning)
+        return load_catalog(self.root / 'catalog.json', self.root, scan(Config(self.root)), planning=planning, approved_profile=approved_profile)
 
     def observations(self, admission):
         good = ObservedAssertion('merge', 'value', admission.definition_digests['merge'], 'candidate', 'environment',
@@ -246,7 +246,7 @@ class OutcomeTests(unittest.TestCase):
         import subprocess
         import sys
         from examples import demo
-        from delivery_assurance_outcomes import graph_preview
+        from delivery_assurance_outcomes import graph_preview, publish_graph, contract_lock
         admission = self.admit()
         leaf, = compile_outcomes(admission, 'merge')
         preview = graph_preview(admission, 'merge')[leaf.id]
@@ -254,7 +254,6 @@ class OutcomeTests(unittest.TestCase):
         workspace.mkdir()
         claim, = preview['parents']
         (workspace / f'{claim}.md').write_text('---\nnormative: true\n---\n\nThe correct order exists.\n')
-        (workspace / f'{leaf.id}.md').write_text(preview['item'])
         module_path = Path(__file__).resolve().parents[1]
         extension = workspace / '.dotstop_extensions'
         extension.mkdir()
@@ -290,15 +289,17 @@ def outcome_evidence(configuration: dict[str, yaml]) -> tuple[float, list[Except
         trudag = shutil.which('trudag')
         demo.run(workspace, 'git', 'init', '-q', '-b', 'main')
         demo.run(workspace, trudag, 'init')
-        for item in (claim, leaf.id):
-            demo.run(workspace, trudag, 'manage', 'add-item', f'{item}.md')
-        demo.run(workspace, trudag, 'manage', 'set-item', claim, leaf.id)
-        demo.run(workspace, trudag, 'manage', 'create-link', claim, leaf.id)
+        demo.run(workspace, trudag, 'manage', 'add-item', f'{claim}.md')
+        demo.run(workspace, trudag, 'manage', 'set-item', claim)
+        policy = self.root / 'policy.json'
+        policy.write_text(json.dumps({'version': 1, 'decisions': {}}))
+        inventory = {'version': 1, 'operations': {'orders.create': 'orders'}}
+        findings = {'version': 1, 'open': []}
+        self.assertEqual(publish_graph(admission, inventory, contract_lock(admission), findings,
+                                       'orders', workspace, policy, 'merge', trudag=trudag), (leaf.id,))
         demo.run(workspace, 'git', 'add', '.')
         demo.run(workspace, 'git', '-c', 'user.name=Integration', '-c', 'user.email=integration@example.invalid',
                  '-c', 'commit.gpgsign=false', 'commit', '-qm', 'Outcome graph')
-        policy = self.root / 'policy.json'
-        policy.write_text(json.dumps(policy_delta({'version': 1, 'decisions': {}}, (leaf,), 'merge')))
         command = [sys.executable, str(module_path / 'delivery_assurance.py'), '--workspace', str(workspace),
                    '--policy', str(policy), '--candidate', 'candidate', '--environment', 'environment',
                    '--decision', 'merge', '--log-dir', str(self.root / 'gate-logs'), '--trudag', trudag]
@@ -327,3 +328,94 @@ def outcome_evidence(configuration: dict[str, yaml]) -> tuple[float, list[Except
         policy['decisions']['merge'][leaf.id] = 'old'
         with self.assertRaisesRegex(GateError, 'stale/missing/extra'):
             check_graph(admission, 'orders', workspace, policy, 'merge')
+
+    def test_protected_profile_obligation_capability_and_lock(self):
+        from delivery_assurance_outcomes import admit, contract_lock
+        self.catalog['profile'] = 'product-v1'
+        profile = {'version': 1, 'id': 'product-v1', 'phases': ['merge', 'pre-release'],
+                   'obligations': {'read-result': {'kind': 'outcome', 'boundary': 'read', 'capability': 'native-test-result-v1'},
+                                   'no-partial': {'kind': 'partial'}},
+                   'capabilities': {'native-test-v1': ['native-test-result-v1']}}
+        for proof in self.proofs.values():
+            proof['requires'] = ['native-test-result-v1']
+        with self.assertRaisesRegex(GateError, 'profile'):
+            self.admit()
+        with self.assertRaisesRegex(GateError, 'no-partial'):
+            self.admit(approved_profile=profile)
+        self.contract['dispositions'] = [{'obligation': 'no-partial', 'status': 'not_applicable',
+                                         'reason': 'pure atomic operation', 'approval': 'owner-review-1'}]
+        admission = self.admit(approved_profile=profile)
+        lock = contract_lock(admission)
+        inventory = {'version': 1, 'operations': {'orders.create': 'orders'}}
+        self.assertIs(admit(admission, inventory, lock, {'version': 1, 'open': []}), admission)
+        good, bad = self.observations(admission)
+        self.assertEqual(self.evaluate(admission, (good, bad)).status, 'incomplete')
+        self.assertEqual(self.evaluate(admission, tuple(dataclasses.replace(row, capabilities=('native-test-result-v1',))
+                                                        for row in (good, bad))).status, 'pass')
+        profile['obligations']['no-partial']['boundary'] = 'persistence'
+        changed = self.admit(approved_profile=profile)
+        with self.assertRaisesRegex(GateError, 'approved lock'):
+            admit(changed, inventory, lock, {'version': 1, 'open': []})
+
+    def test_affected_selection_requires_full_admission_and_shared_dependencies(self):
+        from delivery_assurance_outcomes import select_affected, contract_lock
+        for proof in self.proofs.values():
+            proof['dependencies'] = ['orders', 'warehouse']
+        admission = self.admit()
+        lock = contract_lock(admission)
+        inventory = {'version': 1, 'operations': {'orders.create': 'orders'}}
+        findings = {'version': 1, 'open': []}
+        systems = {'orders': {'paths': ['src/orders.py'], 'depends_on': []},
+                   'warehouse': {'paths': ['src/warehouse.py'], 'depends_on': []},
+                   'media': {'paths': ['src/media.py'], 'depends_on': []}}
+        selected, _ = select_affected(admission, inventory, lock, findings, systems, [], ['src/warehouse.py'])
+        self.assertEqual(set(selected.operations), {'orders.create'})
+        selected, _ = select_affected(admission, inventory, lock, findings, systems, [], ['src/media.py'])
+        self.assertEqual(selected.operations, {})
+        with self.assertRaisesRegex(GateError, 'no enrolled'):
+            compile_outcomes(selected, 'merge')
+        with self.assertRaisesRegex(GateError, 'inventory'):
+            select_affected(admission, {'version': 1, 'operations': {'other': 'media'}}, lock, findings,
+                            systems, [], ['src/media.py'])
+
+    @unittest.skipUnless(__import__('importlib').util.find_spec('pytest'), 'requires native pytest')
+    def test_actual_pytest_native_receipts_detect_wrong_semantic_output(self):
+        import sys
+        from datetime import datetime, timezone
+        from delivery_assurance_outcome_evidence import ApprovedInput, PhaseScope, ProtectedFileEvidence, verify_phase
+        from delivery_assurance_outcome_native import (ExecutionInputs, run_pytest_case, issue_native_receipt,
+                                                       verify_native_capability, CAPABILITY)
+        self.catalog['profile'] = 'native-test-profile-v1'
+        profile = {'version': 1, 'id': 'native-test-profile-v1', 'phases': ['merge', 'pre-release'],
+                   'obligations': {'result': {'kind': 'outcome', 'boundary': 'read', 'capability': CAPABILITY}},
+                   'capabilities': {'native-test-v1': [CAPABILITY]}}
+        for proof in self.proofs.values():
+            proof['requires'] = [CAPABILITY]
+            if proof['mode'] == 'positive':
+                proof['selector'] += '[correct]'
+        scope = PhaseScope('candidate', 'environment', 'merge')
+        fingerprint = 'sha256:' + 'a' * 64
+        approved = ApprovedInput('protected-fixture', fingerprint, fingerprint, {'orders': 'git:fixture'})
+        inputs = ExecutionInputs(scope.candidate, scope.environment, fingerprint, fingerprint, approved.candidate_components)
+        for variant, oracle, expected in [('strict', 'delivered == "expected"', 'pass'),
+                                          ('wrong-accepted', 'delivered in ("expected", "wrong")', 'fail')]:
+            self.write('tests/test_orders.py', f'''import pytest
+@pytest.mark.criterion("orders.SC1")
+@pytest.mark.parametrize("delivered", ["expected", "wrong"], ids=["correct", "wrong"])
+def test_order(delivered):
+    assert {oracle}
+''')
+            admission = self.admit(approved_profile=profile)
+            store = self.root / variant
+            store.mkdir()
+            for name in ('merge', 'merge-bad'):
+                proof = admission.proofs[name]
+                run = run_pytest_case(sys.executable, self.root, proof['selector'], inputs)
+                issue_native_receipt(admission, name, scope, approved, run, self.root, store, variant + '-' + name)
+            resolver = ProtectedFileEvidence(admission, store, {(scope, name): approved for name in ('merge', 'merge-bad')},
+                                              60, lambda: datetime.now(timezone.utc),
+                                              capability_validators={CAPABILITY: verify_native_capability})
+            self.assertEqual(verify_phase(admission, scope, resolver).status, expected)
+            resolver = ProtectedFileEvidence(admission, store, {(scope, name): approved for name in ('merge', 'merge-bad')},
+                                              60, lambda: datetime.now(timezone.utc))
+            self.assertEqual(verify_phase(admission, scope, resolver).status, 'incomplete')

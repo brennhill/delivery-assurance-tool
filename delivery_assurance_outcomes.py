@@ -7,7 +7,7 @@ never executes a selector or promotes candidate-owned test output to evidence.
 from __future__ import annotations
 
 import argparse
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import json
 import re
@@ -153,9 +153,67 @@ class Admission:
     definition_digests: dict
     criterion_digests: dict
     phases: tuple[str, ...]
+    profile_digest: str
+    anchors: dict[str, tuple[str, ...]]
+    proof_inputs: dict[str, dict[str, str]]
 
 
-def proof_definition(value):
+PILOT_PROFILE = 'deterministic-pilot-v1'
+
+
+def profile_definition(raw):
+    """Normalize an independently approved profile, not a candidate-selected module."""
+    versioned(raw, ('id', 'phases', 'obligations', 'capabilities'))
+    ident(raw['id'])
+    phases = identifiers(raw['phases'])
+    require(isinstance(raw['obligations'], dict), 'invalid profile obligations')
+    obligations = {}
+    for name, obligation in raw['obligations'].items():
+        ident(name)
+        mapping(obligation, (), ('kind', 'boundary', 'capability', 'scenario'))
+        require(bool(obligation), f'{name}: empty obligation')
+        for value in obligation.values():
+            ident(value)
+        require('kind' not in obligation or obligation['kind'] in KINDS, f'{name}: unknown clause kind')
+        obligations[name] = obligation
+    require(isinstance(raw['capabilities'], dict), 'invalid profile capabilities')
+    capabilities = {ident(adapter): identifiers(values) for adapter, values in raw['capabilities'].items()}
+    require({row['capability'] for row in obligations.values() if 'capability' in row} <=
+            {cap for values in capabilities.values() for cap in values}, 'unregistered profile capability')
+    return {'version': 1, 'id': raw['id'], 'phases': phases, 'obligations': obligations, 'capabilities': capabilities}
+
+
+def validate_obligations(contract, profile, proofs):
+    dispositions = {}
+    raw = contract.get('dispositions', [])
+    require(isinstance(raw, list), 'invalid dispositions')
+    for row in raw:
+        mapping(row, ('obligation', 'status', 'reason'), ('approval',))
+        key = ident(row['obligation'])
+        require(key in profile['obligations'] and key not in dispositions, 'unknown/duplicate disposition')
+        prose(row['reason'])
+        require(row['status'] in ('not_applicable', 'unresolved'), 'invalid disposition status')
+        require(row['status'] != 'unresolved', f'{key}: unresolved obligation')
+        prose(row.get('approval'))
+        dispositions[key] = row
+    for key, obligation in profile['obligations'].items():
+        qualifying = []
+        for clause in contract['clauses']:
+            if any(clause[field] != obligation[field] for field in ('kind', 'scenario') if field in obligation):
+                continue
+            names = {item['proof'] for phase in clause['proofs'].values() for item in phase}
+            names.update(item['proof'] for item in clause['negative'])
+            if 'boundary' in obligation and (obligation['boundary'] not in contract['boundaries'] or
+                    not all(obligation['boundary'] in proofs[name]['observes'] for name in names)):
+                continue
+            if 'capability' in obligation and not all(obligation['capability'] in proofs[name].get('requires', ()) for name in names):
+                continue
+            qualifying.append(clause)
+        require(bool(qualifying) != (key in dispositions), f'{contract["operation"]}: missing or contradictory profile obligation {key}')
+    return sorted(raw, key=lambda row: row['obligation'])
+
+
+def proof_definition(value, profile):
     required = ('adapter', 'selector', 'scenario', 'mode', 'decision', 'criteria', 'assertions',
                 'observes', 'dependencies', 'definition_files', 'fixtures', 'resource_profile')
     mapping(value, required, ('control', 'requires'))
@@ -171,7 +229,8 @@ def proof_definition(value):
     require(len(set(value['definition_files'])) == len(value['definition_files']), 'duplicate definition file')
     result['definition_files'] = sorted(value['definition_files'])
     if 'requires' in value:
-        require(False, 'evidence capabilities require protected adapter registration')
+        result['requires'] = identifiers(value['requires'])
+        require(set(result['requires']) <= set(profile['capabilities'].get(value['adapter'], ())), 'unregistered evidence capability')
     require(value['mode'] in ('positive', 'negative-control'), 'unknown proof mode')
     if value['mode'] == 'negative-control':
         control = mapping(value.get('control'), ('against', 'perturbation'))
@@ -196,7 +255,7 @@ def proof_link(proof, assertion, clause, proofs, decision, mode):
     return definition
 
 
-def contract_definition(raw, operation, owner, phases, proofs, report):
+def contract_definition(raw, operation, owner, phases, proofs, report, profile):
     versioned(raw, ('operation', 'owner', 'entrypoint', 'significance', 'boundaries', 'effects', 'scenarios', 'clauses'), ('dispositions',))
     require(raw['operation'] == operation and raw['owner'] == owner, f'{operation}: catalog identity mismatch')
     prose(raw['entrypoint']); identifiers(raw['significance'])
@@ -251,8 +310,11 @@ def contract_definition(raw, operation, owner, phases, proofs, report):
         clauses[key] = clause
     require(any(c['kind'] == 'outcome' for c in clauses.values()), f'{operation}: no business outcome')
     require(all((s, e) in covered for s, sc in scenarios.items() for e in sc['effects']), f'{operation}: uncovered scenario/effect')
-    require(not raw.get('dispositions'), 'dispositions require a supported protected profile')
     result = dict(raw)
+    if 'dispositions' in raw:
+        result['dispositions'] = validate_obligations(raw, profile, proofs)
+    else:
+        validate_obligations(raw, profile, proofs)
     result['significance'] = identifiers(raw['significance'])
     result['scenarios'] = {key: {**value, 'effects': identifiers(value['effects'])} for key, value in scenarios.items()}
     result['clauses'] = [dict(clause, effects=identifiers(clause['effects']), criteria=identifiers(clause['criteria']),
@@ -262,9 +324,12 @@ def contract_definition(raw, operation, owner, phases, proofs, report):
     return result
 
 
-def load_catalog(path, root, report: Report, phases=('merge', 'pre-release'), planning=False):
+def load_catalog(path, root, report: Report, phases=('merge', 'pre-release'), planning=False, *, approved_profile=None):
     catalog = versioned(read_document(path), ('profile', 'operations', 'proof_registries', 'exclusions'))
-    require(catalog['profile'] == 'deterministic-pilot-v1', 'unsupported profile; initial pilot only')
+    profile = profile_definition(approved_profile if approved_profile is not None else {
+        'version': 1, 'id': PILOT_PROFILE, 'phases': list(phases), 'obligations': {}, 'capabilities': {}})
+    require(catalog['profile'] == profile['id'], 'unapproved/unsupported profile')
+    phases = profile['phases']
     require(catalog['exclusions'] == [], 'exclusions require protected approval integration')
     proofs = {}
     require(isinstance(catalog['proof_registries'], list) and catalog['proof_registries'], 'missing proof registries')
@@ -272,9 +337,10 @@ def load_catalog(path, root, report: Report, phases=('merge', 'pre-release'), pl
         registry = versioned(read_document(contained(path.parent, location)), ('proofs',))
         for key, value in named(registry['proofs']).items():
             require(key not in proofs, f'duplicate proof {key}')
-            proofs[key] = proof_definition(value)
+            proofs[key] = proof_definition(value, profile)
     missing = []
     fingerprints = {}
+    proof_inputs = {}
     for key, definition in proofs.items():
         selector = definition['selector']
         inputs = {}
@@ -294,24 +360,28 @@ def load_catalog(path, root, report: Report, phases=('merge', 'pre-release'), pl
                 checks[check.id] = check.declaration()
             if not native and not declared:
                 missing.append(f'{key}: {criterion}: {selector}')
+        proof_inputs[key] = inputs
         fingerprints[key] = digest({'declaration': definition, 'inputs': inputs, 'checks': checks}, 'proof')
     require(planning or not missing, f'unresolved native definitions: {missing}')
     operations = {}
+    anchors = {}
     for operation, entry in named(catalog['operations']).items():
         mapping(entry, ('system', 'contract', 'anchors'))
         owner = ident(entry['system'])
         require(isinstance(entry['anchors'], list) and entry['anchors'], f'{operation}: missing anchors')
         for anchor in entry['anchors']:
             contained(root, anchor)
+        require(len(set(entry['anchors'])) == len(entry['anchors']), 'duplicate operation anchor')
+        anchors[operation] = tuple(sorted(entry['anchors']))
         raw = read_document(contained(path.parent, entry['contract']))
-        operations[operation] = contract_definition(raw, operation, owner, phases, proofs, report)
-    return Admission(operations, proofs, tuple(sorted(missing)), fingerprints, {key: value.digest for key, value in report.criteria.items()}, tuple(phases))
+        operations[operation] = contract_definition(raw, operation, owner, phases, proofs, report, profile)
+    return Admission(operations, proofs, tuple(sorted(missing)), fingerprints, {key: value.digest for key, value in report.criteria.items()}, tuple(phases), digest(profile, 'profile'), anchors, proof_inputs)
 
 
 
 def contract_lock(admission):
     """Deterministic meanings for protected review; generating this grants no approval."""
-    return {'version': 1, 'operations': {key: digest(value, 'contract') for key, value in sorted(admission.operations.items())},
+    return {'version': 1, 'profile': admission.profile_digest, 'anchors': {key: list(value) for key, value in admission.anchors.items()}, 'operations': {key: digest(value, 'contract') for key, value in sorted(admission.operations.items())},
             'proofs': dict(sorted(admission.definition_digests.items())),
             'criteria': {key: admission.criterion_digests[key] for key in sorted({criterion for operation in admission.operations.values() for clause in operation['clauses'] for criterion in clause['criteria']})}}
 
@@ -332,6 +402,34 @@ def admit(admission, inventory, approved_lock, findings):
     versioned(findings, ('open',))
     require(findings['open'] == [], 'open semantic findings block admission')
     return admission
+
+
+def select_affected(admission, inventory, approved_lock, findings, systems, globals_, changes):
+    """Select from fully admitted inventory using the existing system-impact owner.
+
+    Direct operation anchors and declared proof dependencies/definition inputs can
+    broaden, never narrow, the system plan's transitive selection.
+    """
+    from delivery_assurance_systems import affected
+
+    admit(admission, inventory, approved_lock, findings)
+    require({contract['owner'] for contract in admission.operations.values()} <= systems.keys(), 'unknown operation owner in system plan')
+    selected, reason = affected(systems, globals_, changes)
+    owners = set(selected)
+    def touches(path, prefix):
+        return path == prefix or path.startswith(prefix + '/')
+    operations = {}
+    for name, contract in admission.operations.items():
+        references = {row['proof'] for clause in contract['clauses'] for phase in clause['proofs'].values() for row in phase}
+        references.update(row['proof'] for clause in contract['clauses'] for row in clause['negative'])
+        dependencies = {owner for ref in references for owner in admission.proofs[ref]['dependencies']}
+        require(dependencies <= systems.keys(), f'{name}: unknown proof dependency system')
+        paths = (*admission.anchors[name], *(path for ref in references for path in admission.proofs[ref]['definition_files']))
+        if contract['owner'] in owners or dependencies & owners or any(touches(change, path) for path in paths for change in changes):
+            operations[name] = contract
+    # Empty selection is not a verified outcome. The caller can separately decide
+    # whether its ordinary system gate has any enrolled operations to evaluate.
+    return replace(admission, operations=operations, anchors={key: admission.anchors[key] for key in operations}), reason
 
 
 def plan_jobs(admission: Admission, phase, candidate, environment):
@@ -368,6 +466,7 @@ def compile_outcomes(admission, decision):
     """Build a deterministic graph delta; the protected controller owns publication."""
     require(not admission.missing_selectors, 'unresolved native definitions')
     require(decision in admission.phases, 'unknown decision')
+    require(bool(admission.operations), 'no enrolled operations selected')
     leaves = []
     for operation, contract in sorted(admission.operations.items()):
         for clause in sorted(contract['clauses'], key=lambda row: row['id']):
@@ -377,7 +476,8 @@ def compile_outcomes(admission, decision):
             controls = [item for item in clause['negative'] if admission.proofs[item['proof']]['decision'] == decision]
             references = sorted({item['proof'] for item in clause['proofs'][decision] + controls})
             fingerprint = digest({'key': key, 'contract': contract, 'proofs': {proof: admission.definition_digests[proof] for proof in references},
-                                  'criteria': {criterion: admission.criterion_digests[criterion] for criterion in clause['criteria']}}, 'leaf')
+                                  'criteria': {criterion: admission.criterion_digests[criterion] for criterion in clause['criteria']},
+                                  'profile': admission.profile_digest}, 'leaf')
             leaves.append(CompiledLeaf(leaf_id, contract['owner'], operation, clause['id'], decision, fingerprint,
                                        tuple(item_name(CLAIM_PREFIX, criterion) for criterion in sorted(clause['criteria']))))
     require(len({leaf.id for leaf in leaves}) == len(leaves), 'outcome leaf ID collision')
@@ -411,11 +511,82 @@ def check_graph(admission, owner, workspace, policy, decision):
     entries = policy['decisions'].get(decision, {})
     actual = {key: value for key, value in entries.items() if key.startswith('OUTEVAL-')}
     require(actual == {key: value['fingerprint'] for key, value in desired.items()}, 'stale/missing/extra outcome policy entries')
+    phase_line = f'        decision: {json.dumps(decision)}'
+    for path in workspace.glob('OUTEVAL-*.md'):
+        text = path.read_text(encoding='utf-8')
+        require('generated-by: delivery-assurance outcomes' in text, f'{path.name}: reserved outcome item prefix')
+        if phase_line in text.splitlines():
+            require(path.stem in desired, f'{path.name}: stale outcome graph item')
     for key, value in desired.items():
         path = workspace / f'{key}.md'
         require(path.is_file() and path.read_text(encoding='utf-8') == value['item'], f'{key}: stale/missing generated TSF item')
         for claim in value['parents']:
             require((workspace / f'{claim}.md').is_file(), f'{key}: missing local criterion parent {claim}')
+    return tuple(sorted(desired))
+
+
+def publish_graph(admission, inventory, approved_lock, findings, owner, workspace, policy_path, decision,
+                  *, trudag='trudag', timeout=60):
+    """Reconcile a protected staging workspace using native TruDag commands.
+
+    The controller must supply a reviewed snapshot and a staging worktree; this
+    does not commit, push, approve changed policy fingerprints or retire leaves.
+    A failed command leaves the staging worktree unqualified for inspection.
+    """
+    import subprocess
+
+    admit(admission, inventory, approved_lock, findings)
+    require(type(timeout) is int and timeout > 0, 'invalid publication timeout')
+    require(workspace.is_dir(), 'missing protected graph workspace')
+    original = read_document(policy_path)
+    leaves = tuple(leaf for leaf in compile_outcomes(admission, decision) if leaf.owner == owner)
+    require(bool(leaves), f'no outcome leaves for owner {owner}')
+    desired = {key: value for key, value in graph_preview(admission, decision).items() if value['owner'] == owner}
+    policy = policy_delta(original, leaves, decision)
+
+    def native(*args):
+        try:
+            proc = subprocess.run([trudag, 'manage', *args], cwd=workspace, capture_output=True, text=True,
+                                  timeout=timeout, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise GateError(f'TruDag command failed: {args[0]}') from error
+        require(proc.returncode == 0, f'TruDag {args[0]} failed: {proc.stderr.strip()}')
+        return proc.stdout.strip()
+
+    for key, item in desired.items():
+        path = workspace / f'{key}.md'
+        if path.exists():
+            require(path.is_file() and path.read_text(encoding='utf-8') == item['item'],
+                    f'{key}: existing graph item differs; use reviewed graph replacement')
+        for parent in item['parents']:
+            require((workspace / f'{parent}.md').is_file(), f'{key}: missing local criterion {parent}')
+    # Preflight all inputs before any write. New generated items only; retirement
+    # and changing existing graph definitions remain protected review operations.
+    for key, item in desired.items():
+        path = workspace / f'{key}.md'
+        if not path.exists():
+            with path.open('x', encoding='utf-8') as output:
+                output.write(item['item'])
+            native('add-item', path.name)
+            native('set-item', key)
+        else:
+            # Ensure file alone has not been substituted for a registered item.
+            native('show-item', key)
+        for parent in item['parents']:
+            status = native('show-link', parent, key)
+            if status.endswith('=> UNLINKED'):
+                native('create-link', parent, key)
+                status = native('show-link', parent, key)
+            require(status.endswith('=> LINKED'), f'{parent}/{key}: link not reviewed')
+    native('lint', '--fail-on-error')
+    check_graph(admission, owner, workspace, policy, decision)
+    # Policy is published only after successful native graph reconciliation.
+    if policy != original:
+        import tempfile
+        with tempfile.NamedTemporaryFile('w', dir=policy_path.parent, encoding='utf-8', delete=False) as output:
+            output.write(json.dumps(policy, sort_keys=True, indent=2) + '\n')
+            staged = Path(output.name)
+        staged.replace(policy_path)
     return tuple(sorted(desired))
 
 
@@ -453,6 +624,7 @@ class ObservedAssertion:
     outcome: str
     boundaries: tuple[str, ...]
     evidence: str
+    capabilities: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -493,7 +665,8 @@ def evaluate_clause(admission, operation, clause_id, phase, candidate, environme
         expected = admission.proofs[proof]
         if (row.definition != admission.definition_digests[proof] or row.candidate != candidate or
                 row.environment != environment or row.phase != phase or row.execution != 'completed' or
-                set(row.boundaries) != set(expected['observes']) or not row.assertion_definition or not row.evidence or
+                set(row.boundaries) != set(expected['observes']) or
+                set(row.capabilities) != set(expected.get('requires', ())) or not row.assertion_definition or not row.evidence or
                 row.outcome not in ('pass', 'fail')):
             incomplete.append(f'{label}: incomplete/mismatched observation')
             return None
@@ -521,28 +694,51 @@ def evaluate_clause(admission, operation, clause_id, phase, candidate, environme
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
-    parser.add_argument('command', choices=('plan', 'jobs', 'compile', 'admit', 'lock'))
+    parser.add_argument('command', choices=('plan', 'jobs', 'compile', 'admit', 'lock', 'affected', 'publish'))
     parser.add_argument('--catalog', type=Path, required=True)
     parser.add_argument('--root', type=Path, required=True)
     parser.add_argument('--decision', default='merge')
     parser.add_argument('--candidate')
     parser.add_argument('--environment')
     parser.add_argument('--inventory', type=Path)
+    parser.add_argument('--profile', type=Path, help='independently approved profile declaration')
     parser.add_argument('--approved-lock', type=Path)
     parser.add_argument('--findings', type=Path)
+    parser.add_argument('--system-plan', type=Path)
+    parser.add_argument('--base', help='committed tree for affected selection')
+    parser.add_argument('--revision', help='candidate committed tree for affected selection')
+    parser.add_argument('--owner')
+    parser.add_argument('--workspace', type=Path)
+    parser.add_argument('--policy', type=Path)
+    parser.add_argument('--trudag', default='trudag')
     args = parser.parse_args(argv)
     try:
         report = scan(Config(args.root))
-        admission = load_catalog(args.catalog, args.root, report, planning=args.command == 'plan')
+        admission = load_catalog(args.catalog, args.root, report, planning=args.command == 'plan',
+                                 approved_profile=read_document(args.profile) if args.profile else None)
         if args.command == 'plan':
             result = {'status': 'static-plan-only', 'operations': sorted(admission.operations),
                       'missing_selectors': admission.missing_selectors}
         elif args.command == 'lock':
             result = contract_lock(admission)
-        elif args.command == 'admit':
+        elif args.command in ('admit', 'affected', 'publish'):
             require(all((args.inventory, args.approved_lock, args.findings)), 'protected inventory, approved lock and findings required')
-            admit(admission, read_document(args.inventory), read_document(args.approved_lock), read_document(args.findings))
-            result = {'status': 'static-admission-only', 'operations': sorted(admission.operations)}
+            inventory, approved_lock, findings = map(read_document, (args.inventory, args.approved_lock, args.findings))
+            if args.command == 'admit':
+                admit(admission, inventory, approved_lock, findings)
+                result = {'status': 'static-admission-only', 'operations': sorted(admission.operations)}
+            elif args.command == 'affected':
+                from delivery_assurance_systems import load_plan, changed_paths
+                require(all((args.system_plan, args.base, args.revision)), 'protected system plan and committed tree pair required')
+                systems, global_paths = load_plan(args.system_plan)
+                changes = changed_paths(args.root, args.base, args.revision, 60)
+                selected, reason = select_affected(admission, inventory, approved_lock, findings, systems, global_paths, changes)
+                result = {'status': 'affected-plan-only', 'operations': sorted(selected.operations), 'reason': reason}
+            else:
+                require(all((args.owner, args.workspace, args.policy)), 'protected graph owner, staging workspace and policy required')
+                leaves = publish_graph(admission, inventory, approved_lock, findings, args.owner, args.workspace, args.policy,
+                                       args.decision, trudag=args.trudag)
+                result = {'status': 'staged-graph-published-not-verified', 'leaves': leaves}
         elif args.command == 'compile':
             from dataclasses import asdict
             result = {'status': 'preview-only', 'leaves': [asdict(leaf) for leaf in compile_outcomes(admission, args.decision)],

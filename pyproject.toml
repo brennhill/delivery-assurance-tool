@@ -16,4 +16,4 @@ license-files = ["LICENSE"]
 delivery-assurance = "delivery_assurance:main"
 
 [tool.setuptools]
-py-modules = ["delivery_assurance", "delivery_assurance_criteria", "delivery_assurance_systems", "delivery_assurance_outcomes", "delivery_assurance_outcome_evidence"]
+py-modules = ["delivery_assurance", "delivery_assurance_criteria", "delivery_assurance_systems", "delivery_assurance_outcomes", "delivery_assurance_outcome_evidence", "delivery_assurance_outcome_native", "delivery_assurance_native_pytest"]
