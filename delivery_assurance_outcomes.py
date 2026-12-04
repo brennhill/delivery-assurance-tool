@@ -373,7 +373,7 @@ def compile_outcomes(admission, decision):
         for clause in sorted(contract['clauses'], key=lambda row: row['id']):
             key = [operation, clause['id'], decision]
             stem = re.sub(r'[^A-Z0-9]+', '_', '-'.join(key).upper())[:120]
-            leaf_id = f"OUTEVAL-{stem}-{digest(key, 'leaf-id')[-16:]}"
+            leaf_id = f"OUTEVAL-{stem}-{digest(key, 'leaf-id')[-16:].upper()}"
             controls = [item for item in clause['negative'] if admission.proofs[item['proof']]['decision'] == decision]
             references = sorted({item['proof'] for item in clause['proofs'][decision] + controls})
             fingerprint = digest({'key': key, 'contract': contract, 'proofs': {proof: admission.definition_digests[proof] for proof in references},
@@ -400,6 +400,23 @@ def graph_preview(admission, decision):
         result[leaf.id] = {'owner': leaf.owner, 'item': text, 'parents': leaf.criterion_claims,
                            'fingerprint': leaf.fingerprint}
     return result
+
+
+
+def check_graph(admission, owner, workspace, policy, decision):
+    """Fail closed when the protected workspace and decision differ from the compiler."""
+    desired = {key: value for key, value in graph_preview(admission, decision).items() if value['owner'] == owner}
+    require(bool(desired), f'no outcome leaves for owner {owner}')
+    versioned(policy, ('decisions',))
+    entries = policy['decisions'].get(decision, {})
+    actual = {key: value for key, value in entries.items() if key.startswith('OUTEVAL-')}
+    require(actual == {key: value['fingerprint'] for key, value in desired.items()}, 'stale/missing/extra outcome policy entries')
+    for key, value in desired.items():
+        path = workspace / f'{key}.md'
+        require(path.is_file() and path.read_text(encoding='utf-8') == value['item'], f'{key}: stale/missing generated TSF item')
+        for claim in value['parents']:
+            require((workspace / f'{claim}.md').is_file(), f'{key}: missing local criterion parent {claim}')
+    return tuple(sorted(desired))
 
 
 def policy_delta(policy, leaves, decision):
