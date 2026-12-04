@@ -111,7 +111,7 @@ class ProtectedFileEvidence:
     artifact integrity and definitions but does not by itself establish issuer trust.
     """
 
-    def __init__(self, admission, root, approved_inputs, maximum_age_seconds, now):
+    def __init__(self, admission, root, approved_inputs, maximum_age_seconds, now, *, capability_validators=None):
         self.admission = admission
         self.root = Path(root).resolve(strict=True)
         require(self.root.is_dir(), 'protected receipt root is not a directory')
@@ -119,6 +119,7 @@ class ProtectedFileEvidence:
         require(type(maximum_age_seconds) is int and maximum_age_seconds > 0, 'invalid receipt freshness')
         self.maximum_age_seconds = maximum_age_seconds
         self.now = now
+        self.capability_validators = dict(capability_validators or {})
 
     @staticmethod
     def receipt_name(proof, scope):
@@ -147,7 +148,7 @@ class ProtectedFileEvidence:
         receipt = versioned(read_document(contained(self.root, self.receipt_name(name, scope))), (
             'receipt_id', 'issuer', 'proof', 'adapter', 'adapter_digest', 'definition', 'candidate', 'candidate_components',
             'environment', 'input_digest', 'selector', 'scenario', 'mode', 'run_id', 'phase', 'started_at', 'finished_at',
-            'execution', 'observations', 'artifacts'))
+            'execution', 'observations', 'artifacts'), ('capabilities',))
         proof = self.admission.proofs[name]
         approved = self.approved_inputs[(scope, name)]
         expected = {'issuer': approved.issuer, 'adapter_digest': approved.adapter_digest, 'input_digest': approved.input_digest,
@@ -174,6 +175,13 @@ class ProtectedFileEvidence:
                 actual = 'sha256:' + hashlib.file_digest(stream, 'sha256').hexdigest()
             require(actual == artifact['sha256'], 'artifact altered')
             paths[key] = str(path)
+        capability_payloads = receipt.get('capabilities', {})
+        required = set(proof.get('requires', ()))
+        require(isinstance(capability_payloads, dict) and set(capability_payloads) == required, 'capability receipt mismatch')
+        for capability in required:
+            validator = self.capability_validators.get(capability)
+            require(validator is not None and validator(proof, capability_payloads[capability], receipt, paths) is True,
+                    f'unverified evidence capability {capability}')
         observations = []
         require(isinstance(receipt['observations'], list) and receipt['observations'], 'missing observations')
         ids = set()
@@ -190,5 +198,5 @@ class ProtectedFileEvidence:
             observations.append(ObservedAssertion(receipt['proof'], assertion, receipt['definition'], receipt['candidate'],
                                                   receipt['environment'], receipt['phase'], row['assertion_definition'],
                                                   receipt['execution'], row['outcome'], boundaries,
-                                                  ', '.join(paths[pointer] for pointer in pointers)))
+                                                  ', '.join(paths[pointer] for pointer in pointers), tuple(sorted(required))))
         return observations
