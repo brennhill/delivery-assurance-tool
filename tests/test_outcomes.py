@@ -1,0 +1,190 @@
+"""Outcome contract admission and observed business-result counterexamples."""
+import dataclasses
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from delivery_assurance import GateError
+from delivery_assurance_criteria import Config, scan
+from delivery_assurance_outcomes import load_catalog, plan_jobs, evaluate_clause, ObservedAssertion, compile_outcomes, policy_delta, read_document
+
+
+class OutcomeTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.write('docs/goals/orders.md', '# Orders\n\n## Success criteria\n\n- **[orders.SC1]** The correct order exists.\n')
+        self.write('tests/test_orders.py', '@pytest.mark.criterion("orders.SC1")\ndef test_order():\n    assert True\n')
+        self.proofs = {}
+        positive, negative = {}, []
+        for phase in ('merge', 'pre-release'):
+            base = {'adapter': 'native-test-v1', 'selector': 'tests/test_orders.py::test_order', 'scenario': 'correct',
+                    'mode': 'positive', 'decision': phase, 'criteria': ['orders.SC1'], 'assertions': ['value'],
+                    'observes': ['read'], 'dependencies': ['orders'], 'definition_files': ['tests/test_orders.py'],
+                    'fixtures': ['fixture'], 'resource_profile': 'default'}
+            self.proofs[phase] = base
+            self.proofs[phase + '-bad'] = {**base, 'mode': 'negative-control', 'scenario': 'wrong',
+                                          'selector': base['selector'] + '[wrong]',
+                                          'control': {'against': phase, 'perturbation': 'successful wrong order'}}
+            positive[phase] = [{'proof': phase, 'assertion': 'value'}]
+            negative.append({'proof': phase + '-bad', 'assertion': 'value', 'against': phase})
+        self.contract = {'version': 1, 'operation': 'orders.create', 'owner': 'orders', 'entrypoint': 'Create order',
+                         'significance': ['durable'], 'boundaries': {'read': 'read stored order'},
+                         'effects': {'order': 'new order'}, 'scenarios': {'correct': {'context': 'valid order', 'effects': ['order']}},
+                         'clauses': [{'id': 'deliver', 'kind': 'outcome', 'scenario': 'correct', 'effects': ['order'],
+                                      'expect': 'correct order', 'criteria': ['orders.SC1'], 'proofs': positive, 'negative': negative}]}
+        self.catalog = {'version': 1, 'profile': 'deterministic-pilot-v1', 'operations': {'orders.create': {'system': 'orders',
+                        'contract': 'contract.json', 'anchors': ['src/orders.py']}}, 'proof_registries': ['proofs.json'], 'exclusions': []}
+
+    def write(self, name, text):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+
+    def admit(self, planning=False):
+        for name, value in [('catalog', self.catalog), ('contract', self.contract), ('proofs', {'version': 1, 'proofs': self.proofs})]:
+            self.write(name + '.json', json.dumps(value))
+        return load_catalog(self.root / 'catalog.json', self.root, scan(Config(self.root)), planning=planning)
+
+    def observations(self, admission):
+        good = ObservedAssertion('merge', 'value', admission.definition_digests['merge'], 'candidate', 'environment',
+                                 'merge', 'assertion-hash', 'completed', 'pass', ('read',), 'trusted artifact')
+        bad = dataclasses.replace(good, proof='merge-bad', definition=admission.definition_digests['merge-bad'], outcome='fail')
+        return good, bad
+
+    def evaluate(self, admission, observations):
+        return evaluate_clause(admission, 'orders.create', 'deliver', 'merge', 'candidate', 'environment', observations)
+
+    def test_plan_requires_positive_and_same_assertion_control(self):
+        admission = self.admit()
+        self.assertEqual(set(plan_jobs(admission, 'merge', 'candidate', 'environment')['jobs']), {'merge', 'merge-bad'})
+        self.assertEqual(self.evaluate(admission, self.observations(admission)).status, 'pass')
+
+    def test_wrong_result_cannot_pass_despite_completed_execution(self):
+        admission = self.admit()
+        good, bad = self.observations(admission)
+        report = self.evaluate(admission, [dataclasses.replace(good, outcome='fail'), bad])
+        self.assertEqual(report.status, 'fail')
+        self.assertIn('positive rejected', report.contradictions[0])
+        report = self.evaluate(admission, [good, dataclasses.replace(bad, outcome='pass')])
+        self.assertEqual(report.status, 'fail')
+        self.assertIn('accepted counterexample', report.contradictions[0])
+
+    def test_control_failure_without_same_assertion_is_incomplete(self):
+        admission = self.admit()
+        good, bad = self.observations(admission)
+        for variation in [dataclasses.replace(bad, assertion_definition='other'), dataclasses.replace(bad, execution='timeout'),
+                          dataclasses.replace(bad, candidate='old'), dataclasses.replace(bad, environment='wrong')]:
+            self.assertEqual(self.evaluate(admission, [good, variation]).status, 'incomplete')
+        self.assertEqual(self.evaluate(admission, [good, bad, bad]).status, 'incomplete')
+        self.assertEqual(self.evaluate(admission, [good]).status, 'incomplete')
+
+    def test_failure_and_missing_evidence_are_both_retained(self):
+        admission = self.admit()
+        good, _ = self.observations(admission)
+        report = self.evaluate(admission, [dataclasses.replace(good, outcome='fail')])
+        self.assertEqual(report.status, 'fail')
+        self.assertTrue(report.incomplete)
+        self.assertTrue(report.contradictions)
+
+    def test_missing_control_and_coverage_rejected(self):
+        self.contract['clauses'][0]['negative'].pop()
+        with self.assertRaisesRegex(GateError, 'unqualified'):
+            self.admit()
+        self.contract['clauses'][0]['negative'].append({'proof': 'pre-release-bad', 'assertion': 'value', 'against': 'pre-release'})
+        self.contract['effects']['untested'] = 'also effects'
+        self.contract['scenarios']['correct']['effects'].append('untested')
+        with self.assertRaisesRegex(GateError, 'uncovered'):
+            self.admit()
+
+    def test_planning_reports_unimplemented_selector_but_jobs_refuse(self):
+        self.write('tests/test_orders.py', 'def renamed(): pass\n')
+        self.assertTrue(self.admit(planning=True).missing_selectors)
+        with self.assertRaisesRegex(GateError, 'unresolved native'):
+            self.admit()
+
+    def test_definition_change_invalidates_receipt(self):
+        first = self.admit()
+        observations = self.observations(first)
+        self.write('tests/test_orders.py', '@pytest.mark.criterion("orders.SC1")\ndef test_order():\n    assert 1 == 2\n')
+        second = self.admit()
+        self.assertNotEqual(first.definition_digests, second.definition_digests)
+        self.assertEqual(self.evaluate(second, observations).status, 'incomplete')
+
+    def test_policy_preview_preserves_existing_criteria_and_decisions(self):
+        admission = self.admit()
+        leaves = compile_outcomes(admission, 'merge')
+        self.assertEqual(len(leaves), 1)
+        self.assertTrue(leaves[0].id.startswith('OUTEVAL-'))
+        existing = {'version': 1, 'decisions': {'merge': {'CRITEVAL-ORDERS_SC1': 'old'}, 'release': {'manual': 'existing'}}}
+        merged = policy_delta(existing, leaves, 'merge')
+        self.assertEqual(merged['decisions']['merge'][leaves[0].id], leaves[0].fingerprint)
+        self.assertEqual(merged['decisions']['merge']['CRITEVAL-ORDERS_SC1'], 'old')
+        self.assertEqual(merged['decisions']['release'], existing['decisions']['release'])
+        with self.assertRaisesRegex(GateError, 'retirement'):
+            policy_delta(merged, (), 'merge')
+
+    def test_yaml_json_authoring_equivalence_and_invalid_yaml(self):
+        import yaml
+        first = self.admit()
+        self.catalog['operations']['orders.create']['contract'] = 'contract.yaml'
+        self.catalog['proof_registries'] = ['proofs.yaml']
+        self.write('contract.yaml', yaml.safe_dump(self.contract))
+        self.write('proofs.yaml', yaml.safe_dump(json.loads(json.dumps({'version': 1, 'proofs': self.proofs}))))
+        second = self.admit()
+        self.assertEqual(compile_outcomes(first, 'merge'), compile_outcomes(second, 'merge'))
+        for source in ['a: 1\na: 2', 'a: &anchor 1\nb: *anchor', 'a: yes', 'a: 2026-01-01', 'a: .nan', 'a: !!str yes', 'a: 1\n---\nb: 2']:
+            self.write('bad.yaml', source)
+            with self.assertRaises(GateError):
+                read_document(self.root / 'bad.yaml')
+
+    def test_phase_completion_and_leaf_bridge_use_same_scope(self):
+        from delivery_assurance_outcome_evidence import PhaseScope, verify_phase, complete, leaf_validator
+        admission = self.admit()
+        initial = self.observations(admission)
+
+        class Adapter:
+            def observe(self, leaf, scope):
+                if scope.decision == 'merge':
+                    return initial
+                return tuple(dataclasses.replace(row, proof=row.proof.replace('merge', 'pre-release'),
+                                                 definition=admission.definition_digests[row.proof.replace('merge', 'pre-release')],
+                                                 phase='pre-release', environment='integrated') for row in initial)
+
+        adapter = Adapter()
+        merge = PhaseScope('candidate', 'environment', 'merge')
+        release = PhaseScope('candidate', 'integrated', 'pre-release')
+        first, second = (verify_phase(admission, scope, adapter) for scope in (merge, release))
+        environments = {'merge': 'environment', 'pre-release': 'integrated'}
+        self.assertEqual(complete(admission, 'candidate', environments, [first, second]), 'pass')
+        self.assertEqual(complete(admission, 'other-candidate', environments, [first, second]), 'incomplete')
+        with self.assertRaises(GateError):
+            complete(admission, 'candidate', environments, [first, first])
+        with self.assertRaises(GateError):
+            complete(admission, 'candidate', environments, [first, dataclasses.replace(second, reports=())])
+        result_path = self.root / 'results.jsonl'
+        score, errors = leaf_validator(admission, first.compiled[0], merge, adapter, self.root / 'artifacts', result_path)
+        self.assertEqual((score, errors), (1.0, []))
+        actual = json.loads(result_path.read_text())
+        self.assertEqual(actual['fingerprint'], first.compiled[0].fingerprint)
+        self.assertEqual(actual['outcome'], 'pass')
+        self.assertTrue(Path(actual['evidence']).is_file())
+
+    def test_protected_admission_rejects_missing_inventory_or_unapproved_changes(self):
+        from delivery_assurance_outcomes import admit, contract_lock
+        admission = self.admit()
+        inventory = {'version': 1, 'operations': {'orders.create': 'orders'}}
+        lock = contract_lock(admission)
+        findings = {'version': 1, 'open': []}
+        self.assertIs(admit(admission, inventory, lock, findings), admission)
+        for changed in [{'version': 1, 'operations': {'orders.create': 'wrong'}},
+                        {'version': 1, 'operations': {'orders.create': 'orders', 'orders.cancel': 'orders'}}]:
+            with self.assertRaises(GateError):
+                admit(admission, changed, lock, findings)
+        with self.assertRaisesRegex(GateError, 'findings'):
+            admit(admission, inventory, lock, {'version': 1, 'open': ['SEM-01']})
+        self.contract['clauses'][0]['expect'] = 'different intended meaning'
+        with self.assertRaisesRegex(GateError, 'approved lock'):
+            admit(self.admit(), inventory, lock, findings)

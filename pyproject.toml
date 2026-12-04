@@ -8,6 +8,7 @@ version = "0.3.1"
 description = "Gate delivery decisions on required Eclipse TSF evaluations"
 readme = "README.md"
 requires-python = ">=3.11"
+dependencies = ["PyYAML>=6.0.2,<7"]
 license = "Apache-2.0"
 license-files = ["LICENSE"]
 
@@ -15,4 +16,4 @@ license-files = ["LICENSE"]
 delivery-assurance = "delivery_assurance:main"
 
 [tool.setuptools]
-py-modules = ["delivery_assurance", "delivery_assurance_criteria", "delivery_assurance_systems"]
+py-modules = ["delivery_assurance", "delivery_assurance_criteria", "delivery_assurance_systems", "delivery_assurance_outcomes", "delivery_assurance_outcome_evidence"]
