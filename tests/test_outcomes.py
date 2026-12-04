@@ -188,3 +188,53 @@ class OutcomeTests(unittest.TestCase):
         self.contract['clauses'][0]['expect'] = 'different intended meaning'
         with self.assertRaisesRegex(GateError, 'approved lock'):
             admit(self.admit(), inventory, lock, findings)
+
+    def test_protected_receipt_store_validates_scope_issuer_and_artifacts(self):
+        from datetime import datetime, timezone
+        from delivery_assurance_outcome_evidence import ApprovedInput, PhaseScope, ProtectedFileEvidence, verify_phase
+        import hashlib
+        admission = self.admit()
+        scope = PhaseScope('candidate', 'environment', 'merge')
+        fingerprint = 'sha256:' + 'a' * 64
+        approved = ApprovedInput('controller', fingerprint, fingerprint, {'orders': 'git:commit'})
+        store = self.root / 'protected-store'
+        store.mkdir()
+        artifact = store / 'native-report.txt'
+        artifact.write_text('Native report from trusted runner')
+        evidence_hash = 'sha256:' + hashlib.sha256(artifact.read_bytes()).hexdigest()
+        inputs = {}
+        receipts = {}
+        for name, outcome in [('merge', 'pass'), ('merge-bad', 'fail')]:
+            inputs[(scope, name)] = approved
+            proof = admission.proofs[name]
+            receipt = {'version': 1, 'receipt_id': name, 'issuer': approved.issuer, 'proof': name, 'adapter': proof['adapter'],
+                       'adapter_digest': fingerprint, 'definition': admission.definition_digests[name], 'candidate': scope.candidate,
+                       'candidate_components': approved.candidate_components, 'environment': scope.environment, 'input_digest': fingerprint,
+                       'selector': proof['selector'], 'scenario': proof['scenario'], 'mode': proof['mode'], 'run_id': 'run', 'phase': scope.decision,
+                       'started_at': '2026-12-04T12:00:00+00:00', 'finished_at': '2026-12-04T12:00:01+00:00', 'execution': 'completed',
+                       'observations': [{'id': 'value', 'outcome': outcome, 'assertion_definition': fingerprint,
+                                         'boundaries': ['read'], 'evidence': ['native']}],
+                       'artifacts': {'native': {'ref': artifact.name, 'sha256': evidence_hash}}}
+            path = store / ProtectedFileEvidence.receipt_name(name, scope)
+            path.write_text(json.dumps(receipt))
+            receipts[name] = (path, receipt)
+        adapter = ProtectedFileEvidence(admission, store, inputs, 60, lambda: datetime(2026, 12, 4, 12, 0, 30, tzinfo=timezone.utc))
+        self.assertEqual(verify_phase(admission, scope, adapter).status, 'pass')
+        path, receipt = receipts['merge']
+        for change in [{'issuer': 'candidate'}, {'input_digest': 'sha256:' + 'b' * 64}, {'phase': 'pre-release'},
+                       {'finished_at': '2026-12-04T11:00:00+00:00'}]:
+            path.write_text(json.dumps({**receipt, **change}))
+            self.assertEqual(verify_phase(admission, scope, adapter).status, 'incomplete')
+        path.write_text(json.dumps(receipt))
+        artifact.write_text('tampered report')
+        self.assertEqual(verify_phase(admission, scope, adapter).status, 'incomplete')
+
+    def test_generated_graph_preview_has_native_validator_and_existing_criterion_parent(self):
+        from delivery_assurance_outcomes import graph_preview
+        admission = self.admit()
+        leaf, = compile_outcomes(admission, 'merge')
+        item = graph_preview(admission, 'merge')[leaf.id]
+        self.assertIn('type: outcome_evidence', item['item'])
+        self.assertIn(leaf.fingerprint, item['item'])
+        self.assertEqual(item['parents'], leaf.criterion_claims)
+        self.assertTrue(item['parents'][0].startswith('CRIT-'))

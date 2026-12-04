@@ -384,6 +384,24 @@ def compile_outcomes(admission, decision):
     return tuple(leaves)
 
 
+
+def graph_preview(admission, decision):
+    """Render owner-scoped TSF leaves and link declarations for protected authoring."""
+    leaves = compile_outcomes(admission, decision)
+    result = {}
+    for leaf in leaves:
+        clause = next(row for row in admission.operations[leaf.operation]['clauses'] if row['id'] == leaf.clause)
+        configuration = {'id': leaf.id, 'operation': leaf.operation, 'clause': leaf.clause,
+                         'decision': leaf.decision, 'fingerprint': leaf.fingerprint}
+        text = ('---\nnormative: true\ngenerated-by: delivery-assurance outcomes\n'
+                'evidence:\n    type: outcome_evidence\n    configuration:\n' +
+                ''.join(f'        {key}: {json.dumps(value)}\n' for key, value in configuration.items()) +
+                '---\n\n' + clause['expect'] + '\n')
+        result[leaf.id] = {'owner': leaf.owner, 'item': text, 'parents': leaf.criterion_claims,
+                           'fingerprint': leaf.fingerprint}
+    return result
+
+
 def policy_delta(policy, leaves, decision):
     """Add this graph's admitted leaf IDs without replacing any existing evaluations.
 
@@ -427,6 +445,7 @@ class ClauseReport:
     status: str
     contradictions: tuple[str, ...]
     incomplete: tuple[str, ...]
+    evidence: tuple[str, ...]
 
 
 def evaluate_clause(admission, operation, clause_id, phase, candidate, environment, observations):
@@ -440,7 +459,7 @@ def evaluate_clause(admission, operation, clause_id, phase, candidate, environme
     clause = next(c for c in contract['clauses'] if c['id'] == clause_id)
     positives = [binding(item) for item in clause['proofs'][phase]]
     controls = [binding(item, True) for item in clause['negative'] if admission.proofs[item['proof']]['decision'] == phase]
-    incomplete, contradictions = [], []
+    incomplete, contradictions, evidence = [], [], []
     if admission.missing_selectors:
         incomplete.append('unresolved native definitions')
     indexed = {}
@@ -461,6 +480,7 @@ def evaluate_clause(admission, operation, clause_id, phase, candidate, environme
                 row.outcome not in ('pass', 'fail')):
             incomplete.append(f'{label}: incomplete/mismatched observation')
             return None
+        evidence.append(row.evidence)
         return row
 
     valid = {}
@@ -479,7 +499,7 @@ def evaluate_clause(admission, operation, clause_id, phase, candidate, environme
             elif row.outcome == 'pass':
                 contradictions.append(f'{proof}/{assertion}: accepted counterexample')
     status = 'fail' if contradictions else 'incomplete' if incomplete else 'pass'
-    return ClauseReport(operation, clause_id, status, tuple(contradictions), tuple(incomplete))
+    return ClauseReport(operation, clause_id, status, tuple(contradictions), tuple(incomplete), tuple(sorted(set(evidence))))
 
 
 def main(argv=None):
@@ -508,7 +528,8 @@ def main(argv=None):
             result = {'status': 'static-admission-only', 'operations': sorted(admission.operations)}
         elif args.command == 'compile':
             from dataclasses import asdict
-            result = {'status': 'preview-only', 'leaves': [asdict(leaf) for leaf in compile_outcomes(admission, args.decision)]}
+            result = {'status': 'preview-only', 'leaves': [asdict(leaf) for leaf in compile_outcomes(admission, args.decision)],
+                      'graph': graph_preview(admission, args.decision)}
         else:
             result = plan_jobs(admission, args.decision, args.candidate, args.environment)
         print(json.dumps(result, sort_keys=True, indent=2))
