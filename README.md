@@ -245,8 +245,9 @@ The protected controller can use `delivery_assurance_outcome_evidence.verify_pha
 records.
 
 Still required before full protected product enrollment: extensible profile obligations,
-capabilities and approved dispositions; concrete protected runner/receipt adapter
-with independently verified artifacts and freshness; automated generated graph
+capabilities and approved dispositions; concrete protected native-runner attestation adapter (the provided `ProtectedFileEvidence`
+checks scoped, independently issued receipts and artifact digests/freshness from a
+controller-owned store, but cannot authenticate arbitrary runner output); automated generated graph
 publication/reconciliation and lint; system impact selection and semantic-finding
 workflow. No existing
 criteria or system decisions are altered by this pilot. Do not require it as a
