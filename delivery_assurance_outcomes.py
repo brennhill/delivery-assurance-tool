@@ -529,6 +529,8 @@ def check_graph(admission, owner, workspace, policy, decision):
     require(actual == {key: value['fingerprint'] for key, value in desired.items()}, 'stale/missing/extra outcome policy entries')
     phase_line = f'        decision: {json.dumps(decision)}'
     for path in workspace.glob('OUTEVAL-*.md'):
+        if path.stem in desired:
+            continue
         text = path.read_text(encoding='utf-8')
         require('generated-by: delivery-assurance outcomes' in text, f'{path.name}: reserved outcome item prefix')
         if phase_line in text.splitlines():
