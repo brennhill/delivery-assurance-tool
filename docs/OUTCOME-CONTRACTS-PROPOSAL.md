@@ -1,8 +1,10 @@
 # Native Outcome Contracts
 
-**Status:** reviewed proposal; deterministic pilot runtime implemented. Full-profile
-enforcement and protected runner/graph publication integration remain outstanding.
-See README for supported commands and explicit limitations.
+**Status:** reviewed design; deterministic runtime, protected profile obligations,
+system-impact selection, exact native pytest-case receipt adapter and generated TruDag
+staging implemented. Production controller isolation/authority, richer capability adapters,
+reviewed graph replacement/retirement and adopter enrollment remain outstanding. See
+README for supported commands and explicit limitations.
 
 **Design baseline:** delivery-assurance-tool `0df6c323e` (criteria, declared checks and
 recorded decisions). Target Python 3.11+, existing pinned TruDag/TSF integration.

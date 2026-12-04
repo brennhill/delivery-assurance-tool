@@ -264,14 +264,18 @@ accepted.
 system graph's conservative impact selection and broadens selection for declared
 proof dependencies, definition files and operation anchors. The controller can use
 `select_affected` to produce the selected admitted operation view and then
-`plan_jobs`/`verify_phase`. An empty selection is not a passing business outcome.
+`plan_jobs`/`verify_phase`. An empty selection is not a passing business outcome. Selected views cannot certify
+full-inventory completion; pre-release/full decision aggregation requires the fully
+admitted inventory. Changes to catalog/contract/proof declarations select all owners.
 
 ### Exact native tests and protected receipts
 
 `delivery_assurance_outcome_native` adds one concrete `native-test-v1` adapter for
 an exact pytest test/case representing **one approved assertion boundary**.
 The positive and negative controls use the same test function and approved
-oracle files, with distinct case selectors. `run_pytest_case` runs a native pytest
+oracle files, with distinct case selectors. For this single-assertion adapter,
+verify prerequisite technical success and target identity in test setup before the
+semantic assertion; a setup error does not qualify as a counterexample. `run_pytest_case` runs a native pytest
 reporting hook in an already isolated worker; `issue_native_receipt` checks exact
 setup/call/teardown, successful execution or assertion failure, observed input
 identity, approved oracle digest, and writes a write-once receipt and native
