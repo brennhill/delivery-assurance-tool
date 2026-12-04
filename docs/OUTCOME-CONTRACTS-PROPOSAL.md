@@ -1,6 +1,7 @@
 # Native Outcome Contracts
 
-**Status:** proposed for review; no implementation or enforcement yet.  
+**Status:** proposed for review; no implementation or enforcement yet.
+
 **Design baseline:** delivery-assurance-tool `0df6c323e` (criteria, declared checks and
 recorded decisions). Target Python 3.11+, existing pinned TruDag/TSF integration.
 
