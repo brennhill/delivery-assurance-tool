@@ -19,6 +19,11 @@ executable evidence. A project's domain owners decide what is correct; delivery-
 decides whether the evidence required for that declaration is complete, authoritative and
 passing for this candidate and decision.
 
+The assurance claim is bounded by declared effects, scenarios, observation horizons
+and reviewed native oracles. A passing contract cannot prove that the requirements
+themselves are complete or correct. Admission, evidence quality, and a post-green
+semantic escape loop (§11.1) address that distinct risk.
+
 The intended flow is:
 
 1. **Before implementation:** discover significant operations, settle the intended outcome,
@@ -67,29 +72,56 @@ owner-local contract files and a proof registry (or several owner-local registri
 Files can be maintained alongside the code they govern; admission and verification
 resolve them from an approved snapshot, not blindly from the candidate's working tree.
 
-Use strict JSON v1 for the interchange format, consistent with policies and system plans
-and requiring no new dependency. A project can author JSON directly or generate it from
-another format with its existing tooling. Do not extend the criteria module's limited
-YAML parser to implement general YAML. Publish JSON Schema for editor support; the
-tool also validates semantic references and trust constraints without runtime dependencies.
+Prefer **YAML for human-authored catalogs, contracts, profiles and proof registries**:
+reviewers should read and edit concise, commented declarations; use strict JSON for
+machine receipts, locks, generated artifacts and policy interchange. Accept JSON as a
+fully equivalent authoring format. The reason for the original JSON-only proposal was
+dependency cost and strict parsing, not a semantic constraint.
 
-Illustrative catalog (paths relative to catalog directory):
+There is already YAML-like support in `delivery_assurance_criteria.parse_manifest`,
+but it is not a general or strict YAML loader: it recognizes a top-level mapping and
+one flat `checks:` list, splits inline lists on commas, strips comments without
+quote awareness and overwrites duplicate mapping keys. The existing
+`delivery_assurance.parse_json` rejects duplicate keys and non-finite numbers.
+Reuse strict JSON parsing; do not expand the flat parser into a second YAML
+implementation or silently change legacy evidence-manifest semantics. A full,
+maintained YAML parser plus strict schema/loader configuration is a **new dependency
+decision** requiring approval (not currently declared in `pyproject.toml`). If that
+approval is unavailable, ship JSON authoring/interchange first; never advertise
+general YAML while using the legacy subset parser.
 
-```json
-{
-  "version": 1,
-  "profile": "integrated-product-v1",
-  "system_plan": "system-plan.json",
-  "operations": {
-    "checkout.fulfill": {
-      "system": "checkout",
-      "contract": "checkout/outcomes/fulfill.json",
-      "anchors": ["src/checkout/fulfill.py"]
-    }
-  },
-  "proof_registries": ["checkout/proofs.json", "shared/proofs.json"],
-  "exclusions": []
-}
+Both authoring formats load into one versioned, JSON-compatible typed data model.
+Require a single document, string mapping keys, exact scalar types, strict duplicate
+key rejection and explicit null/boolean semantics; reject ambiguous implicit YAML
+types (e.g. dates and legacy boolean spellings), aliases/anchors, merge keys, custom
+tags, nonfinite numbers and unknown fields. Bound document size and nesting. Numeric
+domain thresholds belong in the native oracle definition rather than relying on
+floating-point formatting in the contract. Validate the same schema and semantic
+references after either load. Publish JSON Schema for YAML/JSON editor support;
+schema validation alone is not admission.
+
+One canonical encoder produces sorted-key UTF-8 JSON from the validated model;
+preserve ordered arrays, sort only fields declared unordered sets by their stable key,
+reject duplicate members, and encode integers deterministically. Version the encoder
+and domain-separate hashes by document type, schema version and canonicalization
+version. Comments, whitespace, map ordering and source format do not change semantic
+digests; a change to normative prose, scenario/effect bindings, or proof requirements
+does. Keep raw source hashes separately for provenance. Test equivalent YAML/JSON
+fixtures for identical normalized model, fingerprints and compiled policy.
+
+Illustrative YAML catalog (paths relative to catalog directory):
+
+```yaml
+version: 1
+profile: integrated-product-v1
+system_plan: system-plan.json
+operations:
+  checkout.fulfill:
+    system: checkout
+    contract: checkout/outcomes/fulfill.yaml
+    anchors: [src/checkout/fulfill.py]
+proof_registries: [checkout/proofs.yaml, shared/proofs.json]
+exclusions: []
 ```
 
 The catalog is the explicit inventory of enrolled significant operations and the scope of
@@ -120,90 +152,114 @@ dependency is admission incomplete, not a reason for a new competing impact engi
 
 ## 4. Version 1 contract format
 
-Example: a generic order fulfillment action must publish the correct asset while retaining
-previously approved state. The example is illustrative, not a prescribed domain model.
+Example excerpt: a generic order fulfillment action must publish the correct asset
+while retaining previously approved state. This illustrates the declaration shape;
+a strict profile still needs any other applicable scenario/effect obligations
+(e.g. duplicate submission, authorization failure, concurrent changes).
 
-```json
-{
-  "version": 1,
-  "operation": "checkout.fulfill",
-  "owner": "checkout",
-  "entrypoint": "Confirm fulfillment for an order",
-  "significance": ["customer-visible", "durable"],
-  "boundaries": {
-    "admission": "POST /orders/{id}/fulfillment",
-    "execution": "fulfillment worker",
-    "persistence": "order and fulfillment records",
-    "read": "GET /orders/{id}",
-    "presentation": "order detail screen after refresh"
-  },
-  "clauses": [
-    {
-      "id": "deliver",
-      "kind": "outcome",
-      "expect": "The caller sees the correct complete fulfillment for this order.",
-      "criteria": ["fulfillment.SC1"],
-      "proofs": {
-        "merge": [{"proof": "fulfill-db", "assertion": "correct-result"}],
-        "pre-release": [{"proof": "fulfill-browser", "assertion": "correct-result"}]
-      },
-      "negative": [{"proof": "fulfill-db-wrong", "assertion": "correct-result",
-                    "against": "fulfill-db"}]
-    },
-    {
-      "id": "identity",
-      "kind": "invariant",
-      "expect": "Admission, execution, persisted result, read and screen refer to the same order and fulfillment.",
-      "criteria": ["fulfillment.SC1"],
-      "proofs": {
-        "merge": [{"proof": "fulfill-db", "assertion": "same-identity"}],
-        "pre-release": [{"proof": "fulfill-browser", "assertion": "same-identity"}]
-      },
-      "negative": [{"proof": "fulfill-db-wrong", "assertion": "same-identity",
-                    "against": "fulfill-db"}]
-    },
-    {
-      "id": "partial",
-      "kind": "partial",
-      "expect": "A partial result is visible as partial; completed items stay available; retry completes missing items.",
-      "criteria": ["fulfillment.SC2"],
-      "proofs": {
-        "merge": [{"proof": "fulfill-db-partial", "assertion": "partial-and-retry"}],
-        "pre-release": [{"proof": "fulfill-browser-partial", "assertion": "partial-and-retry"}]
-      },
-      "negative": [{"proof": "fulfill-db-bad-partial", "assertion": "partial-and-retry",
-                    "against": "fulfill-db-partial"}]
-    },
-    {
-      "id": "preserve",
-      "kind": "preservation",
-      "expect": "The approved previous selection and unrelated orders remain unchanged.",
-      "criteria": ["fulfillment.SC3"],
-      "proofs": {
-        "merge": [{"proof": "fulfill-db", "assertion": "unchanged"}],
-        "pre-release": [{"proof": "fulfill-browser", "assertion": "unchanged"}]
-      },
-      "negative": [{"proof": "fulfill-db-overwrite", "assertion": "unchanged",
-                    "against": "fulfill-db"}]
-    }
-  ]
-}
+```yaml
+version: 1
+operation: checkout.fulfill
+owner: checkout
+entrypoint: Confirm fulfillment for an order
+significance: [customer-visible, durable]
+boundaries:
+  admission: POST /orders/{id}/fulfillment
+  execution: fulfillment worker
+  persistence: order and fulfillment records
+  read: GET /orders/{id}
+  presentation: order detail screen after refresh
+effects:
+  fulfillment: newly created items and their ownership
+  status: caller-visible completion or partial status
+  selection: previously approved selection and unrelated orders
+scenarios:
+  successful-fulfillment:
+    context: Eligible order with an approved previous selection
+    effects: [fulfillment, status, selection]
+  partial-and-retry:
+    context: One item becomes unavailable; regain availability and retry
+    effects: [fulfillment, status, selection]
+clauses:
+  - id: deliver
+    kind: outcome
+    scenario: successful-fulfillment
+    effects: [fulfillment, status]
+    expect: The caller sees the correct complete fulfillment for this order.
+    criteria: [fulfillment.SC1]
+    proofs:
+      merge: [{proof: fulfill-db, assertion: correct-result}]
+      pre-release: [{proof: fulfill-browser, assertion: correct-result}]
+    negative: [{proof: fulfill-db-wrong, assertion: correct-result, against: fulfill-db}]
+  - id: identity
+    kind: identity
+    scenario: successful-fulfillment
+    effects: [fulfillment]
+    expect: Admission, execution, persistence, read and screen refer to the same order and fulfillment.
+    criteria: [fulfillment.SC1]
+    proofs:
+      merge: [{proof: fulfill-db, assertion: same-identity}]
+      pre-release: [{proof: fulfill-browser, assertion: same-identity}]
+    negative: [{proof: fulfill-db-wrong, assertion: same-identity, against: fulfill-db}]
+  - id: partial
+    kind: partial
+    scenario: partial-and-retry
+    effects: [fulfillment, status]
+    expect: A partial result is visible as partial; completed items stay available; retry completes only missing items.
+    criteria: [fulfillment.SC2]
+    proofs:
+      merge: [{proof: fulfill-db-partial, assertion: partial-and-retry}]
+      pre-release: [{proof: fulfill-browser-partial, assertion: partial-and-retry}]
+    negative: [{proof: fulfill-db-bad-partial, assertion: partial-and-retry, against: fulfill-db-partial}]
+  - id: preserve
+    kind: preservation
+    scenario: successful-fulfillment
+    effects: [selection]
+    expect: The approved previous selection and unrelated orders remain unchanged.
+    criteria: [fulfillment.SC3]
+    proofs:
+      merge: [{proof: fulfill-db, assertion: unchanged}]
+      pre-release: [{proof: fulfill-browser, assertion: unchanged}]
+    negative: [{proof: fulfill-db-overwrite, assertion: unchanged, against: fulfill-db}]
+  - id: preserve-on-retry
+    kind: preservation
+    scenario: partial-and-retry
+    effects: [selection]
+    expect: Partial completion and subsequent retry preserve the selection and unrelated orders.
+    criteria: [fulfillment.SC3]
+    proofs:
+      merge: [{proof: fulfill-db-partial, assertion: unchanged}]
+      pre-release: [{proof: fulfill-browser-partial, assertion: unchanged}]
+    negative: [{proof: fulfill-db-partial-overwrite, assertion: unchanged, against: fulfill-db-partial}]
 ```
 
 - `operation` is stable, globally unique within the assurance root; `owner` must
   match the catalog's registered owner. An operation can be renamed only via reviewed
   replacement/retirement. A clause ID is unique within its operation; full stable key is
   `(operation, clause)`. These are not test names or display labels.
-- `entrypoint`, `expect` and boundary descriptions are normative human-readable text;
-  the tool does not evaluate them. `kind` supports outcome, invariant, preservation,
-  partial, failure, recovery and identity; the profile may require specific kinds.
-  Multiple clauses of a kind are allowed; project-specific classifications can be
-  supplementary metadata. All applicable clauses are mandatory; no weights or averaging.
-- The profile requires at least an outcome and an identity/invariant, and explicit treatment
-  of preservation, partial/failure and recovery. If a kind or boundary genuinely does not
-  apply, use an explicit `not_applicable` entry with a reason and owner approval reference.
-  For example a pure calculation cannot yield durable partial state; its malformed inputs
-  still need negative evidence. Missing entries are not N/A.
+- `entrypoint`, `expect`, effect, scenario-context and boundary descriptions are
+  normative human-readable text; the tool does not evaluate them. `kind` supports
+  outcome, invariant, preservation, partial, failure, recovery and identity; the
+  profile may require specific kinds. Multiple clauses of a kind are allowed;
+  project-specific classifications can be supplementary metadata. All applicable
+  clauses are mandatory; no weights or averaging.
+- Each clause has a single stable `scenario` ID and nonempty `effects` references
+  within that scenario's declared effect set. Give independent promises separate
+  clause IDs. Bind every required phase to that scenario's exact positive cases
+  and approved evidence capabilities. A positive proof can have multiple case
+  observations, each with its own scoped identity; negative control scenarios
+  name a distinct perturbation of their paired positive proof.
+- The profile requires an outcome and explicit treatment of applicable invariant/identity,
+  preservation, partial/failure, recovery, external effects and relevant temporal/concurrent
+  behavior. If a kind, scenario or boundary genuinely does not apply, use an explicit
+  `not_applicable` entry with a reason and owner approval reference.
+  Record a `dispositions` list keyed by a stable profile obligation ID and optional
+  scenario/effect scope, with status (`not_applicable` or `unresolved`), reason and
+  owner approval reference for N/A. A material obligation with unresolved status
+  remains blocking; it is not satisfied by an approval. Intentional coverage
+  exclusions use the existing catalog exclusion mechanism and remain outside the
+  claimed scope. For example a pure calculation cannot yield durable partial state;
+  its malformed inputs still need negative evidence. Missing entries are not N/A.
 - The boundaries map records the actual observation points. Keys above are a profile
   convention, not universal implementation components. For an integrated product profile,
   admission, execution (when asynchronous), persistence, read and UI (when applicable)
@@ -227,6 +283,126 @@ previously approved state. The example is illustrative, not a prescribed domain 
   affect semantic fingerprints. A contract lock records approved clause meaning and
   proof bindings, with tombstones for retirements. Approval proceeds through the
   existing protected review process; a command updating a lock does not confer approval.
+
+### 4.1 Semantic coverage is an admission obligation, not just a runner result
+
+A clause's free-form expectation can describe any operation, but arbitrary prose is not
+evidence of adequate semantics. A contract with one happy-path clause saying "the
+result is correct" and an assertion that checks a count can achieve perfect traceability
+and still ship the wrong product. The first risk is an omitted effect or scenario; the
+second is a weak or wrong oracle for an effect that was named.
+
+For each significant operation, the owner inventories **effects** (outputs, mutations,
+messages, external obligations, user-visible or durable state and things that must
+remain unchanged) and **scenarios** (initial state, inputs/actors, triggering event or
+sequence, permitted alternatives and material failure or race conditions). Give these
+stable IDs. A scenario identifies the effects relevant to it, including forbidden
+changes/absence of an effect; a clause names its scenario, affected effects and precise
+normative expectation, including its temporal boundary where relevant. Separate
+assertions/clauses if one can pass while another independent required effect fails.
+Contract semantics remain human-readable references to existing goals and native
+verification definitions; don't invent an executable predicate or temporal DSL.
+
+Admission forms a coverage table of declared relevant scenario/effect pairs, criteria,
+clauses, proof bindings and decisions. Reject unknown or unaddressed pairs, and
+proofs whose positive scenario or boundaries do not match the clause. A single
+native journey can observe several effects or scenarios, but the adapter reports
+separate concrete case/observation identities (distinct proof identities for distinct
+scenarios; the underlying run/artifacts may be shared); their bindings are all-of.
+Legitimate alternative outcomes need an approved native oracle that distinguishes
+their conditions and verifies the applicable branch, and required positive scenarios
+must exercise each material branch. Do not let a runtime outcome select which
+obligation is checked (e.g. a job declares itself partial to avoid the success check).
+The table covers **approved relevant** pairs, not a universal Cartesian product; an
+owner explicitly excludes irrelevant cases or records a risk, with the profile
+determining mandatory scenario classes. Cases of unknown relevance or unknown
+semantics are not N/A.
+
+Profiles guide discovery rather than prescribe domain-specific schemas: prompt for
+input/identity, correct value and cardinality of all outputs, authorized and forbidden
+side effects, pre/post state, preservation, rejection, partial/failure and retry,
+duplicate/concurrent operations, external and delayed effects. For each material
+class, require a concrete scenario/binding, an approved genuine N/A, or an unresolved
+coverage finding. Use domain and risk to choose representative members (including
+boundary/adversarial cases) instead of assuming a finite set exhausts the input space.
+Changes to a criterion, scenario/effect inventory, boundary, oracle/rubric, or declared
+coverage invalidate the associated approval and evidence fingerprint.
+
+The report separates:
+- **Semantic coverage:** scoped owner-approved inventory, scenario/effect/criteria
+  traceability, unresolved obligations, exclusions and test limits. No tool can
+  prove the inventory exhaustive from its own declarations; reviewers must compare it
+  with actual operation boundaries, goals, user journeys and incident history.
+- **Evidence quality and execution:** verified observations under exact admitted
+  definitions/scopes, qualified controls, sampling and environment limits.
+- **Delivery decision:** all mandatory coverage and evidence are demonstrated for the
+  declared scope. A material unresolved semantic question, unsupported required
+  capability or uncovered effect/branch makes it incomplete (2), even with passing
+  leaves. Independently verified counterevidence is contradiction (1). Show both
+  when present. Advisory findings and explicitly excluded risks remain visible but
+  are not claimed as verified scope. Zero is a bounded assurance decision, never
+  proof that all real-world intentions or future executions are correct.
+
+### 4.2 Expressiveness across domains: challenge the model, don't add an assertion DSL
+
+Probe the contract/adapter seam before committing to v1. The following are adversarial
+acceptance examples, not a taxonomy of mandatory clause types. Each must be expressible
+as concrete effect/scenario obligations with native executable or review evidence.
+
+| Operation and false green | Required semantics and evidence shape |
+| --- | --- |
+| Pure library calculation returns the right shape but wrong rounding or units. | Reference examples, independent oracle or property/metamorphic checks across boundary inputs; compare values, not type/shape alone. |
+| Asset generation returns all files but the subject or requested style is wrong. | Separate count, attribution and fuzzy quality obligations; approved rubric and dataset/sampling rule, representative unacceptable outputs and native quality evaluator or reviewer. |
+| Import reports 100 records processed but drops one and duplicates another; retries overwrite previously accepted rows. | Exact membership/multiplicity, identity and lineage, record-level errors and aggregate reconciliation; pre/post preservation and retry case with partially committed state. |
+| Two asynchronous orders succeed but share one result; a duplicate request bills twice or a late completion overwrites newer state. | Native interleaving/retry scenarios with distinct correlation IDs, allowed state histories, time bounds, final ownership, deduplication and forbidden extra effects; exact observation of every participating identity. |
+| Deployment command exits successfully but a canary receives stale configuration; rollback silently loses a setting. | Inspect the actual target and versioned configuration, post-deploy read/health checks, bounded convergence and rollback preservation; do not equate a dry run with deployed acceptance. |
+| Payment is marked sent after a mocked provider success although settlement never occurs or an extra charge appears. | Separate submitted, accepted, settled and reconciled effects; provider-authoritative observation or controlled-equivalent scope and ledger reconciliation; scope/freshness/state distinct from local success. |
+| A human approves a report with missing required evidence, or an assessment is inconclusive. | Approved review rubric, frozen subject/evidence, qualified reviewer identity and recorded rationale; explicit accept/reject/abstain under a predetermined decision rule, not a bare approval flag. |
+
+The generic model guarantees named obligations, exact coverage and authoritative
+receipt checking. Domain logic stays in native assertions, property tests, statistical
+quality suites, history checkers, provider reconciliation and approved review adapters.
+A probabilistic evaluator defines its score, threshold, sample population/size, seed or
+sampling protocol, uncertainty/tie policy and acceptance rule in a reviewed, versioned
+native definition. No averaging across mandatory clauses and no silently treating an
+unavailable signal or low-confidence adjudication as acceptance. Technical deterministic
+merge checks may support a fuzzy clause but cannot replace its actual quality acceptance
+in a required later phase. Keep single-run, aggregate/sample and human-reviewed evidence
+semantics distinct; qualify adapter capabilities explicitly. Thresholds, case populations
+and review rules cannot change after results are seen.
+
+For eventual/continuous effects, name the observation horizon, deadline and required
+checkpoints in the scenario/oracle. A timeout in the runner is incomplete; a sufficiently
+observed missed domain deadline is a contradiction. A pass over a finite history is not
+a guarantee of indefinite safety. Where an external effect or human decision is not yet
+authoritatively observable, earlier phases may demonstrate narrower obligations only;
+completion waits for the required phase or advertises the explicitly narrower scope.
+Unsupported receipt capabilities or inability to distinguish scenario membership, time,
+multiplicity, sampled populations or the review decision must block the required
+decision, not be papered over with a free-text adapter field.
+
+### 4.3 Extensibility boundary
+
+Keep the core schema small: stable operation/effect/scenario/obligation identity,
+normative text/criterion reference, phase/capability and exact proof bindings, scoped
+observations and dispositions. New project-specific meaning is expressed in versioned
+native definitions and protected profiles/adapters; the tool verifies required
+capabilities by identifier/version, manifests and typed receipt fields, not by
+interpreting arbitrary text. Unsupported required fields/capabilities fail closed.
+For example, a human quality acceptance clause may bind a proof with
+`requires: [adjudicated-review-v1]` in a required acceptance phase. The native
+definition fixes the rubric, review set, authorized reviewer/quorum and aggregation
+rule. The adapter's versioned receipt payload identifies that exact reviewed set,
+each decision or abstention, reviewer authority and rubric digest; it verifies that
+the rule was applied, rather than converting an arbitrary review comment into green.
+A sampled-quality proof analogously binds a versioned evaluator and verified sample
+manifest and disposition. The capabilities are registered/validated by trusted
+adapters, not chosen or implemented by the candidate contract.
+A new scenario class or adapter need not change the core schema. If a domain cannot
+adequately express its observation or decision using the admitted model, record an
+unresolved capability and extend/version that boundary with a fixture reproducing
+the gap before claiming enforcement. Do not introduce catch-all semantic metadata
+that old validators ignore while claiming coverage.
 
 ## 5. Native proof selectors, not a test language
 
@@ -277,8 +453,14 @@ Example entry (registry is a v1 object containing a `proofs` map):
 ```
 
 Fields are declarations that the adapter verifies, not self-asserting proof.
-`adapter` is a protected, versioned adapter identity. Selectors identify exact native
-tests or named declared checks. Parameterized cases resolve to exact case IDs; broad
+`adapter` is a protected, versioned adapter identity. A proof's optional
+`requires` list names versioned evidence capability IDs; the profile declares
+mandatory capabilities for its admitted obligations and validates the combination.
+The protected describe/attest APIs must implement and verify them, including their
+typed receipt fields. For example a required `attested-external-state-v1` capability
+cannot be implemented by merely labeling a local mock that way. Unknown required
+capabilities are incomplete. Selectors identify exact native tests or named declared
+checks. Parameterized cases resolve to exact case IDs; broad
 selectors require a trusted enumeration with precise expected members and no empty
 selection. Criteria links must resolve to existing scanner markers or declared
 `Check.proves` mappings, not just repeated IDs in the registry. For a framework without
@@ -289,7 +471,8 @@ runner recipes supply their full input manifests and environment identities.
 `resource_profile` is a scheduling hint resolved by the project's controller, not
 a new scheduler or authority to allocate resources.
 
-Two adapter capabilities are sufficient initially:
+Two adapter capabilities are sufficient for the initial deterministic pilot; neither
+by itself covers all of §4.2:
 
 - **Exact native-test results:** collect identity and completed result of a named test
   or parameterized case using native output/reporting. If the entire named test is one
@@ -301,7 +484,10 @@ Two adapter capabilities are sufficient initially:
   its structured observations and underlying log hashes.
 
 A test framework plugin, browser harness, custom simulator or externally adjudicated
-review protocol can implement the same receipt boundary. Projects may add adapters
+review protocol can implement the same receipt boundary, but an exact-test adapter
+cannot automatically attest a sampled quality result, external state or human decision.
+Those require separately qualified capabilities with the authoritative source,
+decision rule and native report facts described in §4.2. Projects may add adapters
 without changing the contract schema. The generic engine checks identity, capability,
 required observations and result; the adapter verifies framework-specific meaning.
 A nonzero process exit alone is not an observation failure, and an exit zero is not
@@ -324,7 +510,7 @@ Separate two static decisions to accommodate planning before test implementation
 | --- | --- | --- |
 | Planning admission | Approved inventory/contract, active or explicitly proposed criteria, exact intended selectors/check IDs, scenario/negative case and boundary plan, owner decisions, no unexplained omissions. Missing test implementations are an explicit list. | The operation has an admitted verification plan, **not** that evidence exists. |
 | Merge admission | Re-resolve against candidate and approved contract/lock, actual active criteria and selected native test/check identities, complete phase assignments, compatible adapters, proof input manifest and graph/policy compilation. | The inputs form a complete executable assurance plan, **not** that tests passed. |
-| Merge verification | Focused deterministic evidence for every clause assigned here; qualified controls. | Exact merge candidate satisfies merge requirements. |
+| Merge verification | Focused, normally deterministic evidence for every clause assigned here; qualified controls. | Exact merge candidate satisfies merge requirements. |
 | Pre-release verification | Integrated candidate evidence for every clause assigned here; full required observation paths, variants and applicable recovery, plus qualified controls per policy. | Exact integrated candidate satisfies release requirements in that verification environment. |
 | Completion | All required phase decisions for the same admitted integrated candidate are checked, and any separately required deployed acceptance is checked against its actual environment. | The requested end-to-end delivery decision is demonstrated; no required clause or phase is missing. |
 
@@ -335,10 +521,23 @@ must demonstrate an actual product journey and identities across all applicable
 boundaries. A controlled provider substitute is allowed, but replacing the persistence,
 projection or UI path that the claim requires is not. Provider-schema compatibility
 and semantic result quality remain separate goals/clauses, whose fixtures and thresholds
-are owned by the project.
+are owned by the project. Real quality, external side effects and human-reviewed
+acceptance may need a later named phase; the profile cannot defer a material
+obligation indefinitely or count deterministic fixture evidence as its fulfillment.
+Where a substantive claim is not yet observable, explicitly separate the relevant
+earlier deterministic subclaims, required later acceptance clause and phase bindings;
+a narrowly scoped merge decision must not imply the later clause passed. Do not
+weaken the later acceptance rule simply to run it deterministically at merge.
 
-Reviewers confirm semantics at planning, check implementation and fixture/negative
-adequacy before merge, and review proposed changes or exemptions. The trusted controller
+Reviewers confirm the scenario/effect coverage table and intended semantics at planning,
+check oracle implementation and fixture/negative adequacy before merge, and review
+proposed changes or exemptions. The owner nominates material omitted/wrong-effect
+examples independently of the implementation test, and reviews the actual expected
+domain facts or rubric before accepting the proof. For high-risk effects the profile
+requires a reviewer or oracle independent of the implementation author; shared mistakes
+between the product and oracle are not caught by a passing test. Reuse existing goal
+review and PR approvals with bound digests: do not create additional signoffs for
+every clause or every run when approved semantics and definitions are unchanged. The trusted controller
 enforces that approved inputs, not arbitrary changes from candidate execution, define
 the decision. Planning selectors may be declared before they exist. Merge admission
 must enumerate and resolve actual selectors; a missing selector is not deferred to
@@ -353,8 +552,10 @@ not a generic mutation-testing engine.
 
 Default rules:
 
-1. Require at least one admitted negative binding for every applicable clause, qualified
-   on merge. The positive and negative selector pair use the **same assertion boundary**
+1. Require at least one admitted negative binding for every applicable clause. Qualify
+   each substantive assertion at its first required verification phase (normally merge);
+   a later-only native rubric/authority may need later-phase qualification. The positive
+   and negative selector pair use the **same assertion boundary**
    and definition fingerprint (the selected inputs may differ). A scenario-specific
    failure/recovery check can use a contrasting invalid recovery or corrupt preservation
    fixture. Shared controls can qualify many clauses only when each targeted assertion
@@ -374,8 +575,8 @@ Default rules:
    expected assertion or gate. Never modify production state or weaken assertions to
    manufacture a negative. A purposely failing independent test that has nothing to do
    with the positive proof doesn't qualify.
-4. Require the exact targeted assertion to produce a **verified failure** on the control.
-   Wrong assertion, initialization crash, timeout, zero test collection, skip, expected
+4. Require the exact targeted assertion or native acceptance rule to produce a
+   **verified rejection** on the control. Wrong assertion, initialization crash, timeout, zero test collection, skip, expected
    failure/xpass metadata without underlying observation, or failed setup is incomplete.
    If the targeted assertion actually runs and accepts the counterexample, the
    negative qualification itself is a verified contradiction.
@@ -389,8 +590,23 @@ Default rules:
    used in any required phase; sharing a human-readable assertion ID does not make two
    implementations identical.
 
-The receipt stores raw status (negative expected failure) separately from interpreted
-qualification (pass). A real business result that is legitimately partial may pass
+Controls demonstrate discrimination against particular known mistakes, not universal
+oracle adequacy. Review material counterexample classes: omitted output, swapped
+identity, duplicate effect, incorrect value, forbidden side effect, stale result,
+late/partial state and misclassification (including wrong-but-plausible quality).
+A high-risk or fuzzy assertion warrants multiple independent counterexamples and
+representative valid-but-different examples; record the review of these classes in
+the same planning/PR approval. For statistical or human adjudication, qualify the
+same rubric/decision procedure on approved acceptable and unacceptable reference
+subjects with the expected disposition; blind/holdout examples where appropriate.
+Do not require a deliberately failed test process when the native protocol yields a
+verified reject disposition instead. Unreviewed aggregates, a single obvious bad
+example and the implementation's own result used as its expected answer do not
+establish oracle independence. If a profile cannot qualify a necessary control,
+remain incomplete, not automatically exempt.
+
+The receipt stores raw status (negative expected assertion failure or reject disposition)
+separately from interpreted qualification (pass). A real business result that is legitimately partial may pass
 its positive partial-result assertion, but the same result wrongly exposed as complete
 must fail its negative case. No negation of an unknown outcome.
 
@@ -497,6 +713,16 @@ Receipt requirements:
   IDs), seed where relevant and boundary traces. Adapter verifies those records,
   including actual same-identity comparison; boundary names are not evidence by themselves.
   Preserve raw assertion failures; evidence may redact sensitive values consistently.
+  Where required by an admitted capability, retain the observed scenario/effect,
+  checkpoints and time/order/correlation, whole case population or enumerated sample and
+  disposition (including excluded or inconclusive cases), native decision-rule digest,
+  and source artifacts. External attestations identify the actual target/provider and
+  independent observed state; human reviews identify the frozen subject, rubric,
+  reviewer/authority, decision and evidence/rationale. A protected source verifies the
+  issuer and actual observations, not just a self-issued acceptance string. The
+  candidate's own success signal cannot independently establish its external effect.
+  An unresolved condition, insufficient sample, unavailable authority or abstention
+  is incomplete unless an independently verified required contradiction exists.
 - Expected candidate is controller-resolved immutable identity. For a multi-component
   release it is the digest of a canonical manifest of **all** required component
   revisions, artifacts, relevant schemas/configuration, with immutable artifact
@@ -546,8 +772,8 @@ decision profile. For each applicable clause and required gate phase:
    source fingerprint instead of creating a duplicate normative goal in every graph.
 2. Generate one direct normative leaf evaluation per distinct
    `(operation, clause, decision)`, not per possible test or per run. Its configuration
-   includes exact required proof/assertion/scenario bindings, required negative controls
-   applicable here, and a deterministic fingerprint. If multiple criteria relate to the
+   includes exact required proof/assertion/scenario/effect and capability bindings,
+   required negative controls applicable here, and a deterministic fingerprint. If multiple criteria relate to the
    same clause, link that leaf to the corresponding existing local claims; remote claim
    provenance is referenced, not structurally imported. If an existing clause cannot
    have a local parent, an operation's own generated claim is only a grouping/reference
@@ -658,16 +884,22 @@ from declarations. `verify` checks admitted generation and calls existing verify
 logic, not a new scoring engine. Ordinary existing CLI invocations remain supported
 and unchanged, including manual TSF gates; strict enrolled projects make the outcome
 entry point a protected required check so direct use of a partial legacy policy cannot
-be mistaken for complete outcome verification.
+be mistaken for complete outcome verification. The controller supplies a protected
+snapshot of open semantic findings (§11.1) for each strict decision; missing required
+finding-source data is incomplete. Include the findings' snapshot digest and applicable
+finding IDs in the admission/phase decision record. Don't cache a prior green
+completion without checking new applicable findings.
 
 Typed Python interface (sketch, not an additional framework):
 
 - `load_catalog(path, approved_context) -> Catalog`
-- `admit(catalog, criteria_report, inventory, profile, baseline, stage) -> Admission`
+- `admit(catalog, criteria_report, inventory, profile, baseline, findings, stage) -> Admission`
 - `compile_outcomes(admission, owner, decision) -> CompiledGraphDelta`
 - `plan_jobs(admission, selected_systems, decision, candidate, environment) -> ExecutionPlan`
 - `evaluate_clause(compiled_leaf, receipt_store, approved_adapters, expected_scope) -> ClauseReport`
 - `verify_completion(admission, approved_phase_plan, phase_results) -> CompletionReport`
+- `evaluate_coverage(admission, findings, scope) -> CoverageReport` (internal/typed
+  report from the existing admission owner, not a parallel gate)
 
 Static commands return 2 for missing/malformed/prohibited/unapproved inputs; 0 means
 only their declared static purpose passed. Dynamic gates preserve 0/1/2 and the
@@ -708,10 +940,65 @@ from infrastructure/coverage gap.
   formatting. For incompatible schema revisions provide explicit migration with dry-run,
   protected review and regenerated policies/fingerprints. Older tool versions cannot
   enforce a newer profile; controller pins tool/TSF versions.
-- Do not add a runtime dependency for JSON or unit tests; existing Python/TruDag
-  requirements stay intact. Externally supplied adapters may depend on their project's
-  native framework. Version adapter protocol separately; allow capabilities to extend
-  while rejecting unsupported required capabilities.
+- Keep the base JSON/receipt path dependency-free beyond the existing Python/TruDag
+  environment. YAML authoring parser dependency requires the explicit decision in §3.
+  Externally supplied adapters may depend on their project's native framework.
+  Version adapter protocol separately; allow capabilities to extend while rejecting
+  unsupported required capabilities.
+
+### 11.1 When a green decision misses the intended outcome
+
+An actual outcome miss after green evidence is a first-class **semantic escape**, not
+necessarily a broken runner. Possible causes: the outcome/effect was absent from the
+inventory, a plausible scenario or actor was omitted, the clause/rubric was wrong, the
+assertion or control was insensitive, evidence was from the wrong boundary or
+population, or real conditions changed since the verified scope. The last case may
+be a new requirement/drift rather than a falsified old observation.
+
+Use the existing issue/incident system, not a new requirements tracker. Record
+operation, affected criterion/contract/definition digests, admitted decision and
+receipts, actual candidate/environment and independently observed symptom/evidence,
+expected outcome, affected effects/scenarios (or missing entries), owner and severity.
+The owner/controller records a **protected open finding** scoped to the affected
+contract, shared oracle/adapter and decision. This is a minimal stable issue ID,
+scope/digests, disposition and evidence reference exported from the existing
+incident tracker, not a second issue database. The next applicable verification
+consults this finding even if its code diff is empty. Add affected owners to the
+existing system selection, or select all for unknown impact; a relevant open
+finding cannot be skipped by affected-path mode. Verified contradiction in currently
+required scope is reported as contradiction; when the approved meaning or evidence
+adequacy is disputed or incomplete, mark the relevant assurance claim incomplete.
+Show historical verdict and its superseding finding separately; do not overwrite
+historical evidence or silently continue to present prior green as current assurance.
+An advisory risk outside claimed scope must be explicitly reviewed, never used to
+hide a material escape.
+
+Recovery:
+1. Reproduce or preserve the observed miss at its actual boundary. Determine whether
+   the existing contract is false, incomplete, incorrectly interpreted, or still
+   true within an explicitly limited prior environment/population.
+2. Identify impacted operations and shared definitions using the owner catalog and
+   existing dependency closure; an unknown impact selects all or blocks. Invalidate
+   affected approvals/receipt reuse; evaluate deployed/previously accepted candidates
+   separately where they remain in use. The controller owns rollback, mitigation or
+   release holds according to project policy.
+3. Amend the authoritative goal if necessary, then the effect/scenario/expectation
+   and native oracle. Add the real miss as a regression case, an appropriate
+   counterexample preserving superficial success, and valid contrasting examples
+   where needed. Show the former oracle missed it and the revised observation rejects
+   the bad result; do not merely relabel the old receipt.
+4. Re-admit reviewed semantics, recompile and rerun impacted required phases and
+   controls on the actual candidate/environments. Close the open finding only with
+   protected resolution references and demonstrated evidence, or a separately approved
+   change narrowing the claim that remains visible as an exclusion. No magic override
+   for missing semantic proof.
+
+Track escapes by cause and affected scope, using missed outcomes to improve discovery
+prompts, controls, holdouts, capability rules and profile requirements without
+universalizing one project's domain logic. A periodic or trigger-based review of
+authoritative real outcomes against admitted semantics is useful for changing providers,
+data distributions and workflows; profile sets cadence/freshness. This is a learning
+loop, not a claim that any schema can guarantee specification completeness.
 
 ## 12. Qualification and rollout
 
@@ -720,11 +1007,11 @@ behavioral proof before claiming enforcement:
 
 | Stage | Deliverable and acceptance |
 | --- | --- |
-| 1. Static model | Strict schemas, catalog/profile, criterion-link resolution, inventory/enrollment/exclusion checks, plan versus strict admission, deterministic IDs and lock. Fixtures prove broken coverage/changed unapproved meaning cannot admit. |
+| 1. Static model | Before freezing v1, author contract/profile/proof fixtures for each §4.2 challenge; examine the generated coverage and decision obligations with domain owners. Strict schemas, catalog/profile, criterion-link resolution, inventory/enrollment/exclusion checks, plan versus strict admission, deterministic IDs and lock. Fixtures prove broken coverage/changed unapproved meaning cannot admit; unsupported required evidence capability cannot pass strict admission. |
 | 2. Compiler | Native TSF leaves, protected generation manifest and v1 policy reconciliation. Repeat runs byte-stable; handwritten/criteria files unchanged; collisions/drift/deletions blocked. Existing gate and systems tests remain unchanged. |
 | 3. Evidence | Receipt types, protected store/adapter interface, exact result interpretation, native TSF validator, one deterministic adapter/demo. Real TruDag test verifies pass, false semantic result despite technical success, unqualified negative, missing/ambiguous/skipped/stale/corrupt results/score origins, and tool exceptions. |
 | 4. Decision orchestration | Reuse affected selection and verify, job plan, multicomponent candidate and completion across phase environments. Shared proof runs once; omission or old component blocks; contradictory and incomplete reports both retained. |
-| 5. Pilot | Enroll one controlled operation with deterministic merge and actual integrated release journey, including wrong business result on a succeeded job and partial/preservation/recovery checks. Compare advisory outputs with existing manual review; project owner confirms adequacy. |
+| 5. Pilot and challenge | Enroll one controlled operation with deterministic merge and actual integrated release journey, including wrong business result on a succeeded job and partial/preservation/recovery checks. Compare advisory outputs with existing manual review; project owner confirms scoped adequacy. Before broad enforcement, model and exercise the cross-domain counterexamples in §4.2 with representative native evidence adapters (or explicitly report unsupported capabilities), plus a semantic escape after green and its recovery. This is an expressiveness test, not evidence that every domain is supported by the first adapter. |
 | 6. Enforcement | Require strict catalog/plan approval for new significant operations, strict merge and release for explicitly enrolled operations; expand coverage owner-by-owner with measured runtime and blocker data. Only claim application-wide coverage when inventory and gates cover the declared application scope. |
 
 Regression/test matrix (use Python unittest and the existing pinned real-TruDag
@@ -734,6 +1021,10 @@ integration test convention; ordinary projects keep their own test runners):
   paths, unknown criteria/proofs/assertions, pending/decided-only criterion, missing
   decisions, unknown adapter, missing kind/N/A approval, empty selector, incorrect
   owner/dependencies, removed operation, expired exclusion, unapproved lock changes.
+  YAML/JSON parity and semantic-hash stability, duplicate and ambiguous YAML values,
+  unsafe YAML features; uncovered scenario/effect pairs, wrong scenario binding,
+  unexplained required case/branch or unsupported capability, material unresolved
+  coverage. Altered meaning invalidates approval even with identical runner output.
 - Generation: stable IDs under text change but changed fingerprints; detect normalized
   collisions; changed helper/fixture/criteria/adapter/profile invalidates evidence;
   exact all-of policies, preserve hand-authored entries/other decision/criteria assets,
@@ -742,7 +1033,14 @@ integration test convention; ordinary projects keep their own test runners):
   succeeded job, schema-valid wrong semantic result, expected partial success and
   illegal loss of completed state; verify wrong-value controls through same assertion;
   control unexpectedly passes, fails at wrong assertion, fails setup, skips or has
-  unverified technical-success precondition. No suite-level shortcut.
+  unverified technical-success precondition. No suite-level shortcut. Faults covering
+  missing/duplicate outputs, stale/late effects, mutable baseline, duplicate concurrent
+  effects, false fuzzy acceptance, inconclusive sample and human abstention; native
+  statistical/review/temporal/external adapters must reject wrong scope/disposition.
+  A mock or submission acknowledgement does not attest settlement. Verify historical
+  green plus a newly recorded unresolved semantic finding remains historically green
+  but cannot complete a current decision; verified incident contradiction is retained
+  alongside missing evidence; changed approved meaning must be recompiled and re-proved.
 - Scope and integrity: stale candidate, environment, phase, proof, scenario, definition,
   assertion, fixture, runner, component/schema and profile; missing/duplicate reports,
   forged issuer, stale score, altered artifact, invalid reference; contradictory evidence
@@ -757,19 +1055,24 @@ integration test convention; ordinary projects keep their own test runners):
   validators and manual graph-only use remain valid. A graph with no enrolled outcomes
   follows exactly its existing policy, not a synthetic empty outcome pass.
 
-For rollout reporting, measure admitted vs significant inventory operations, verified
-vs missing clauses per phase, controls qualified, runtime by lane, deduplicated jobs
-and stale evidence causes. Do not report permissive dry runs or a low-risk pilot as
+For rollout reporting, measure admitted vs significant inventory operations, declared
+scenario/effect coverage and unresolved obligations, verified vs missing clauses per
+phase, controls qualified, semantic escapes and causes, runtime by lane, deduplicated
+jobs and stale evidence causes. Do not report permissive dry runs or a low-risk pilot as
 enforcement of the full standard. Migrate one existing project via its current assurance
 assets and verify the negative and stale cases on real TSF before publishing a release.
 
 ## 13. Architectural decisions to review
 
-- JSON strict declarative contract and separate receipt formats instead of a new DSL;
-  stable goal IDs remain normative, owner-local clauses add precise traceable evidence
-  obligations.
-- Mandatory, individually proved clauses; declared applicability and counterexamples
-  rather than inferring semantics or allowing weighted success to hide critical failures.
+- YAML-first authoring (subject to strict loader dependency approval), strict JSON
+  parity and a canonical versioned typed model; machine receipts remain JSON. No
+  assertion DSL: stable goal IDs remain normative, owner-local clauses add precise
+  traceable effect/scenario and evidence obligations.
+- Mandatory, individually proved clauses; approved scenario/effect inventory,
+  explicit unresolved coverage and scoped applicability, independent oracle review
+  and counterexamples rather than inferring semantics or allowing weighted success
+  to hide critical failures. An expressiveness challenge and post-green escape loop
+  test the design's limits instead of assuming complete semantics.
 - Explicit planning admission before implementation; deterministic executable merge and
   integrated pre-release evidence; completion aggregates verified phase decisions.
 - Existing TSF leaves and v1 policies remain the executable decision mechanism; native
@@ -782,8 +1085,10 @@ assets and verify the negative and stale cases on real TSF before publishing a r
   protected profile is actually enabled. Consolidate redundant old policy leaves only
   after reviewed coverage preservation.
 
-The review should settle the initial profile, the trusted receipt adapter integration
-and one pilot scenario before implementation. The contract syntax may evolve through
+The review should settle the YAML loader dependency choice, initial profile, trusted
+receipt adapter integration and one pilot scenario before implementation. Validate
+declarative expressiveness on the cross-domain examples before freezing v1; validate
+runtime capability with executable evidence before claiming support for those domains. The contract syntax may evolve through
 this review; the semantics of missing evidence, required observations, negative controls,
 candidate/environment scoping and reuse of existing TSF delivery decisions are the
 fundamental design constraints.
