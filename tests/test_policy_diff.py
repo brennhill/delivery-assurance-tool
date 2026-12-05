@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 
 from delivery_assurance.cli.policy_diff import main
+from delivery_assurance.core import GateError
 from delivery_assurance.policy_diff import ChangeKind, diff_policies
 
 A, B = "sha256:" + "a" * 64, "sha256:" + "b" * 64
@@ -190,6 +191,89 @@ class ClassificationTests(unittest.TestCase):
         diff = diff_policies(before, {**after, "approvals": [approval, fresh]}, Path())
         self.assertNotIn("remove merge/B", diff.unapproved)
 
+    def companion(self, kind, before, after):
+        policy = {"version": 1, "decisions": {"merge": {"E": A}}}
+        diff = diff_policies(policy, policy, Path(), {kind: (before, after)})
+        return {(item.kind, item.change) for item in diff.changes}
+
+    def test_inputs_manifest_narrowing_is_weakening(self):
+        before = {
+            "version": 1,
+            "evaluations": {
+                "E": {"fingerprint": ["checks", "fixtures"]},
+                "F": {"fingerprint": ["f"]},
+            },
+        }
+        after = {"version": 1, "root": "..", "evaluations": {"E": {"fingerprint": ["checks", "x"]}}}
+        self.assertEqual(
+            self.companion("inputs", before, after),
+            {
+                (ChangeKind.WEAKENING, "change inputs root"),
+                (ChangeKind.WEAKENING, "undeclare inputs F"),
+                (ChangeKind.WEAKENING, "drop inputs E/fingerprint fixtures"),
+                (ChangeKind.STRENGTHENING, "add inputs E/fingerprint x"),
+            },
+        )
+        self.assertEqual(self.companion("inputs", {}, after), set())
+
+    def test_plan_loosening_is_weakening(self):
+        system = {
+            "workspace": "w",
+            "policy": "p",
+            "decision": "merge",
+            "paths": ["src/a", "src/b"],
+            "depends_on": ["b"],
+        }
+        before = {
+            "version": 1,
+            "require_coverage": True,
+            "global_paths": ["assurance"],
+            "systems": {"a": system, "b": {**system, "depends_on": []}},
+        }
+        after = {
+            "version": 1,
+            "global_paths": [],
+            "systems": {
+                "a": {
+                    **system,
+                    "paths": ["src/a"],
+                    "depends_on": [],
+                    "decision": "x",
+                    "inputs": "i.json",
+                }
+            },
+        }
+        self.assertEqual(
+            self.companion("plan", before, after),
+            {
+                (ChangeKind.WEAKENING, "stop requiring plan coverage"),
+                (ChangeKind.WEAKENING, "drop plan global path assurance"),
+                (ChangeKind.WEAKENING, "remove system b"),
+                (ChangeKind.WEAKENING, "unmap a path src/b"),
+                (ChangeKind.WEAKENING, "drop a dependency b"),
+                (ChangeKind.WEAKENING, "change system a decision"),
+                (ChangeKind.STRENGTHENING, "change system a inputs"),
+            },
+        )
+
+    def test_runner_harness_narrowing_is_weakening(self):
+        before = {
+            "harness_inputs": ["tests", "conftest.py"],
+            "harness_digest": A,
+            "pytest_version": "9",
+        }
+        after = {"harness_inputs": ["tests"], "harness_digest": B, "pytest_version": "8"}
+        self.assertEqual(
+            self.companion("runner", before, after),
+            {
+                (ChangeKind.WEAKENING, "drop runner harness input conftest.py"),
+                (ChangeKind.REFRESH, "refresh runner harness_digest"),
+                (ChangeKind.WEAKENING, "change runner pytest_version"),
+            },
+        )
+        with self.assertRaisesRegex(GateError, "must be JSON objects"):
+            self.companion("runner", [], after)
+
     def test_new_policy_is_all_strengthening(self):
         changes, unapproved = self.changes({}, {"version": 1, "decisions": {"merge": {"E": A}}})
         self.assertEqual(changes, {(ChangeKind.STRENGTHENING, "add decision merge")})
@@ -234,6 +318,22 @@ class CliTests(unittest.TestCase):
         self.assertEqual(status, 0, stderr)
         self.assertIn("weakening remove merge/E2 - approved", stderr)
         self.assertEqual(self.run_tool("--lock", str(self.lock)), (0, ""))
+
+    def test_lock_covers_companion_files(self):
+        policy = {"version": 1, "decisions": {"merge": {"E": A}}}
+        inputs = self.root / "policy.inputs.json"
+        self.write_policy(policy)
+        inputs.write_text(
+            json.dumps({"version": 1, "evaluations": {"E": {"fingerprint": ["a", "b"]}}})
+        )
+        lock = ("--lock", str(self.lock))
+        self.assertEqual(self.run_tool(*lock, "--inputs", str(inputs), "--write-lock")[0], 0)
+        self.assertEqual(self.run_tool(*lock, "--write-lock")[0], 0)
+        self.assertIn("inputs", json.loads(self.lock.read_text()))
+        inputs.write_text(json.dumps({"version": 1, "evaluations": {"E": {"fingerprint": ["a"]}}}))
+        status, stderr = self.run_tool(*lock, "--inputs", str(inputs))
+        self.assertEqual(status, 1)
+        self.assertIn("weakening drop inputs E/fingerprint b - needs approval", stderr)
 
     def test_invalid_approvals_fail(self):
         self.write_policy(

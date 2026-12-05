@@ -53,36 +53,63 @@ This walkthrough follows one guarantee from a requirement to a blocking CI job. 
    delivery-assurance criteria --root .                # run in CI and in a commit hook
    ```
 
-4. **Register the evaluation** in an initialized TruDAG workspace. The command prints a policy entry. Review it and add it to your protected `policy.json` under the `merge` decision.
+4. **Register the evaluation** in a TruDAG workspace, a separate Git repository that holds the assurance graph. The command prints a policy entry. Review it and add it to your protected `policy.json` under the `merge` decision. Then commit the workspace, because `trudag score` reads committed items.
 
    ```sh
+   mkdir -p "$WORKSPACE" && (cd "$WORKSPACE" && git init -q && trudag init)
    delivery-assurance criteria --root . --emit-tsf "$WORKSPACE" \
      --from-test importer.SC1 tests/test_importer.py::test_rollback --decision merge
+   (cd "$WORKSPACE" && git add -A && git commit -qm "Register importer.SC1")
    ```
 
-5. **Approve the test harness** once, in the protected verification environment. `init` prints the runner digest, which the gate checks.
+   Install Delivery Assurance into the same environment as `trudag`, so TruDAG can find the built-in `pytest_evidence` validator.
+
+5. **Approve the test harness** once, in the protected verification environment. `init` prints the runner digest, which the gate checks. List only the test files, fixtures and helpers this guarantee uses. A broad `--harness tests` means any edit under `tests/` requires a new approval.
 
    ```sh
-   delivery-assurance pytest-evidence init --root . --output assurance/runner.json \
-     --config pytest.ini --harness tests
+   RUNNER_DIGEST="$(delivery-assurance pytest-evidence init --root . --output assurance/runner.json \
+     --config pytest.ini --harness tests/test_importer.py)"
    ```
 
-6. **Produce evidence and gate it.** This is the CI job. Evidence binds to the exact artifact, environment, runner, and test.
+   Add a `--harness` for each `conftest.py`, fixture file and helper the test uses. The producer refuses a test whose `conftest.py` is not approved.
+
+   The runner file records absolute interpreter and configuration paths. Create it in the environment where CI runs the producer.
+
+6. **Produce evidence and gate it.** This is the CI job. Evidence binds to the exact artifact, environment, runner, and test. The candidate is the artifact's digest in `sha256:<hex>` form.
 
    ```sh
-   export DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$(delivery-assurance pytest-evidence \
+   ARTIFACT_DIGEST="sha256:$(shasum -a 256 "$ARTIFACT" | cut -d' ' -f1)"
+   delivery-assurance pytest-evidence \
      --root . --runner assurance/runner.json --artifact "$ARTIFACT" \
      --candidate "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" \
      --criterion importer.SC1 --test tests/test_importer.py::test_rollback \
-     --output "$EVIDENCE")" || exit $?
+     --output "$EVIDENCE" || exit $?
+   export DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$EVIDENCE"
    delivery-assurance --workspace "$WORKSPACE" --policy assurance/policy.json --decision merge \
      --candidate "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" \
      --runner-digest "$RUNNER_DIGEST" --log-dir "$LOGS"
    ```
 
+   Use a fresh `$EVIDENCE` directory for each pipeline run. Run the producer once per gated test into the same directory. The validator picks the single run that holds each evaluation, and refuses a directory with two runs for one evaluation.
+
 7. **Watch it block.** Break the rollback and rerun: the gate exits 1 and names `CRITEVAL-IMPORTER_SC1`. Skip the test or edit it without refreshing the policy, and the gate exits 2. Open `$LOGS/run-*/summary.md` to see what the decision rested on.
 
-8. **Lock it in.** Add `fingerprints --inputs` and `policy-diff --base` to CI so a test edit cannot reuse old evidence, and so removing the guarantee needs a recorded approval. Then declare a fault the test must catch. See [Prove that a required check can fail](#prove-that-a-required-check-can-fail).
+8. **Lock it in.** Add these to CI:
+   - `criteria --emit-tsf "$WORKSPACE" --policy assurance/policy.json`, so editing the criterion or its test changes the generated fingerprint and old evidence goes stale. Use `fingerprints --inputs` for hand-written evaluations.
+   - `policy-diff --base`, so removing the guarantee or narrowing its harness needs a recorded approval.
+
+   Then declare a fault the test must catch. See [Prove that a required check can fail](#prove-that-a-required-check-can-fail).
+
+### When a gated test changes
+
+Editing a gated test is meant to invalidate its evidence. To restore a passing gate:
+
+1. Re-run step 4's `criteria --emit-tsf ... --from-test` to regenerate the evaluation, then mark the changed items reviewed with `trudag manage set-item <ITEM>` and `trudag manage set-link <PARENT> <CHILD>`. Commit the workspace.
+2. Update the policy entry with `criteria --emit-tsf "$WORKSPACE" --policy assurance/policy.json`, and get the change reviewed.
+3. If the test is a harness input, review the edit, delete `assurance/runner.json`, re-run `pytest-evidence init`, and give CI the new runner digest.
+4. Produce fresh evidence and sensitivity receipts.
+
+`policy-diff` reports the digest updates as refreshes, which need no approval.
 
 Coding assistants can guide this flow interactively. See [Onboard with agent skills](#onboard-with-agent-skills).
 
@@ -108,7 +135,7 @@ The wrapper supports Python 3.11+ and has no runtime Python dependencies. Instal
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.4.0'
+python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.5.0'
 python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb1953b568445ca246d2932c073b0b70f934'
 ```
 
@@ -258,7 +285,7 @@ delivery-assurance pytest-evidence sensitivity --root "$APPROVED_CHECKOUT" \
   --artifact dist/app.whl --output "$PROTECTED/sensitivity"
 ```
 
-Only a completed assertion failure counts as detection. A pass is recorded as undetected. A patch that no longer applies, a patch that touches the approved harness, or a run that does not complete is recorded as incomplete. Each receipt is keyed on the evaluation's policy fingerprint and a digest of the fault, including the patch bytes. The run is reused until the check, its declared inputs, or the fault changes, so it does not need to repeat on every merge.
+The test must be inside the runner's approved harness, and it must pass without any fault before faults are run. Each receipt records its test, and the gate accepts it only for the test that the validator result reports. The command exits 1 when a fault goes undetected and 2 when a fault run is incomplete. Every fault named under `sensitivity` must be required by some decision. Only a completed assertion failure counts as detection. A pass is recorded as undetected. A patch that no longer applies, a patch that touches the approved harness, or a run that does not complete is recorded as incomplete. Each receipt is keyed on the evaluation's policy fingerprint and a digest of the fault, including the patch bytes. The run is reused until the check, its declared inputs, or the fault changes, so it does not need to repeat on every merge.
 
 Pass `--sensitivity-receipts "$PROTECTED/sensitivity"` to the gate. For `systems`, pass a directory with one subdirectory per system. A missing, stale, tampered, or undetected receipt for a `required` evaluation makes the decision incomplete (exit 2). An `advisory` gap appears only in the reviewer summary. Lowering a level or removing a fault is a weakening change for `policy-diff`.
 
@@ -289,7 +316,9 @@ When the policy declares `signing`, each passing evaluation is incomplete (exit 
 - the verifier is not installed;
 - the certificate identity or issuer differs;
 - the signature or transparency-log entry does not verify;
-- an attestation does not name the record's SHA-256 digest as a subject.
+- an attestation does not name the record's SHA-256 digest as a subject;
+- the signed record's `id`, `candidate`, `fingerprint`, `environment` or `outcome` differs from the validator result;
+- a detected sensitivity receipt has no verified bundle beside it.
 
 Verification uses the Sigstore public-good trust root. Adding `signing` is a strengthening change for `policy-diff`. Removing it or changing the identity is a weakening change.
 
@@ -316,6 +345,8 @@ delivery-assurance policy-diff --policy assurance/policy.json --repo . --base "$
 # Local: compare with a committed snapshot, and record it once approved.
 delivery-assurance policy-diff --policy assurance/policy.json --lock assurance/policy.lock.json --write-lock
 ```
+
+Add `--inputs`, `--plan` and `--runner` to compare those trusted files too. Each of these counts as weakening: dropping a declared input, unmapping a path, removing a system or dependency, turning off `require_coverage`, or narrowing `harness_inputs`. Runner digest updates count as refreshes. An approval counts only if it was added since the baseline, so an old approval cannot cover a repeated change.
 
 The command exits 1 when a weakening change lacks an approval or an approval is malformed, and 2 for unusable input. Prefer the `--base` form in CI. A pull request can edit the policy and its lock together, but it cannot edit the base commit. The tool checks only the form of an approval record. Your protected review, such as CODEOWNERS on the policy files, authenticates it.
 
@@ -467,7 +498,7 @@ export DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR
 
 Pass the SHA-256 of the approved runner JSON to the gate with `--runner-digest`. Supply `--config` to the evidence producer when the criteria generator used custom discovery configuration. The runner passes the artifact path to the owner-approved test in `DELIVERY_ASSURANCE_TEST_ARTIFACT`. Publish the fresh directory only when the producer command succeeds. A completed assertion failure is recorded as a contradiction. A skip, deselection, launch error, timeout, or test error makes the verification incomplete. CI must also check the producer's own exit status before invoking the gate.
 
-For a source candidate, supply `--provenance` with a protected build receipt containing the immutable `source` identity and `artifact` SHA-256. The runner matches both fields to the expected candidate and observed artifact. When the candidate identifies source, pass the expected release SHA-256 to the gate with `--artifact-digest`. Runner and artifact pins apply to results that declare those bindings. The built-in pytest validator requires both bindings on its results. Keep the approved test harness, runner spec, build receipt, interpreter environment, and evidence directory under the protected workflow's control. Execute untrusted artifacts outside the protected harness's process and filesystem boundary. The trust boundary below describes how to arrange those inputs.
+For a source candidate, supply `--provenance` with a protected build receipt containing the immutable `source` identity and `artifact` SHA-256. The runner matches both fields to the expected candidate and observed artifact. When the candidate identifies source, pass the expected release SHA-256 to the gate with `--artifact-digest`. When you pass `--runner-digest` or `--artifact-digest`, every required result must state the pinned field with that value. A result that omits it is incomplete. The built-in pytest validator always states both. Keep the approved test harness, runner spec, build receipt, interpreter environment, and evidence directory under the protected workflow's control. Execute untrusted artifacts outside the protected harness's process and filesystem boundary. The trust boundary below describes how to arrange those inputs.
 
 ### Run the importer example
 
@@ -493,19 +524,31 @@ The jobs below show one arrangement for a merge decision. Run them in a protecte
 
 ```sh
 set -eu
-# 1. Static checks: cheap, run first.
+# CANDIDATE and BASE are full commit IDs from the CI controller. ARTIFACT is the built release.
+ARTIFACT_DIGEST="sha256:$(shasum -a 256 "$ARTIFACT" | cut -d' ' -f1)"
+
+# 1. Static checks: cheap, run first. Compare trusted files with the base commit.
 delivery-assurance criteria --root . --test-results reports/junit.xml
 delivery-assurance fingerprints --policy assurance/policy.json --inputs assurance/policy.inputs.json
-delivery-assurance policy-diff --policy assurance/policy.json --repo . --base "$BASE"
+delivery-assurance policy-diff --policy assurance/policy.json --repo . --base "$BASE" \
+  --inputs assurance/policy.inputs.json --plan assurance/system-plan.json \
+  --runner assurance/runner.json
 
-# 2. Evidence: one producer run per gated test, after the build.
-export DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$(delivery-assurance pytest-evidence ... --output "$EVIDENCE")"
+# 2. Evidence: one producer run per gated test, after the build, into one fresh directory.
+#    The build receipt ties the source commit to the artifact digest.
+delivery-assurance pytest-evidence --root . --runner assurance/runner.json \
+  --artifact "$ARTIFACT" --candidate "$CANDIDATE" --provenance "$BUILD_RECEIPT" \
+  --environment "$ENVIRONMENT" --criterion importer.SC1 \
+  --test tests/test_importer.py::test_rollback --output "$EVIDENCE"
+export DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$EVIDENCE"
 
 # 3. Decision: block on any nonzero exit, and keep the logs either way.
 delivery-assurance systems --plan assurance/system-plan.json --repo . --base "$BASE" \
-  --candidate "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" \
+  --candidate "$CANDIDATE" --artifact-digest "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" \
   --runner-digest "$RUNNER_DIGEST" --sensitivity-receipts "$RECEIPTS" --log-dir "$LOGS"
 ```
+
+Affected mode needs commit IDs for `--candidate` and `--base`, so evidence for a source candidate carries a build receipt (see [Run and validate a pytest evaluation](#run-and-validate-a-pytest-evaluation)). Load the plan and policies from the trusted base, or require `policy-diff` to pass first as above. Otherwise a pull request could loosen the plan it is judged by.
 
 Upload `$LOGS` as a build artifact even when a step fails. Link its `summary.md` from the review so approvers can see the evidence behind the decision.
 

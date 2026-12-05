@@ -184,6 +184,119 @@ def _diff_signing(diff: PolicyDiff, before: Any, after: Any) -> None:
         diff.add(ChangeKind.WEAKENING, "change signing identity")
 
 
+RUNNER_DIGESTS = frozenset(
+    {"python_digest", "configuration_digest", "toolchain_digest", "harness_digest"}
+)
+PLAN_SCALARS = ("workspace", "policy", "decision")
+
+
+def _list_changes(
+    diff: PolicyDiff, before: object, after: object, dropped: str, added: str
+) -> None:
+    """Record removed list items as weakening and new ones as strengthening."""
+    removed, new = _sets(before, after)
+    for item in sorted(map(str, removed)):
+        diff.add(ChangeKind.WEAKENING, f"{dropped} {item}")
+    for item in sorted(map(str, new)):
+        diff.add(ChangeKind.STRENGTHENING, f"{added} {item}")
+
+
+def _other_keys(
+    diff: PolicyDiff, label: str, before: dict[str, Any], after: dict[str, Any], known: set[str]
+) -> None:
+    for key in sorted((set(before) | set(after)) - known):
+        if before.get(key) != after.get(key):
+            diff.add(ChangeKind.WEAKENING, f"change {label} {key}")
+
+
+def _dict(value: object) -> dict[str, Any]:
+    return value if isinstance(value, dict) else {}
+
+
+def _diff_inputs(diff: PolicyDiff, before: dict[str, Any], after: dict[str, Any]) -> None:
+    """Narrowing an evaluation's declared inputs lets its checks change without a new digest."""
+    if before.get("root", ".") != after.get("root", "."):
+        diff.add(ChangeKind.WEAKENING, "change inputs root")
+    old, new = _dict(before.get("evaluations")), _dict(after.get("evaluations"))
+    for ident in sorted(set(old) - set(new)):
+        diff.add(ChangeKind.WEAKENING, f"undeclare inputs {ident}")
+    for ident in sorted(set(new) - set(old)):
+        diff.add(ChangeKind.STRENGTHENING, f"declare inputs {ident}")
+    for ident in sorted(set(old) & set(new)):
+        prior, current = _dict(old[ident]), _dict(new[ident])
+        for name in sorted(set(prior) | set(current)):
+            where = f"inputs {ident}/{name}"
+            _list_changes(diff, prior.get(name), current.get(name), f"drop {where}", f"add {where}")
+    _other_keys(diff, "inputs", before, after, {"version", "root", "evaluations"})
+
+
+def _diff_plan(diff: PolicyDiff, before: dict[str, Any], after: dict[str, Any]) -> None:
+    """Unmapping paths or dropping dependencies lets changes skip the systems that own them."""
+    if bool(before.get("require_coverage")) != bool(after.get("require_coverage")):
+        kind = ChangeKind.WEAKENING if before.get("require_coverage") else ChangeKind.STRENGTHENING
+        verb = "stop requiring" if kind is ChangeKind.WEAKENING else "require"
+        diff.add(kind, f"{verb} plan coverage")
+    _list_changes(
+        diff,
+        before.get("global_paths"),
+        after.get("global_paths"),
+        "drop plan global path",
+        "add plan global path",
+    )
+    old, new = _dict(before.get("systems")), _dict(after.get("systems"))
+    for name in sorted(set(old) - set(new)):
+        diff.add(ChangeKind.WEAKENING, f"remove system {name}")
+    for name in sorted(set(new) - set(old)):
+        diff.add(ChangeKind.STRENGTHENING, f"add system {name}")
+    for name in sorted(set(old) & set(new)):
+        prior, current = _dict(old[name]), _dict(new[name])
+        _list_changes(
+            diff, prior.get("paths"), current.get("paths"), f"unmap {name} path", f"map {name} path"
+        )
+        _list_changes(
+            diff,
+            prior.get("depends_on"),
+            current.get("depends_on"),
+            f"drop {name} dependency",
+            f"add {name} dependency",
+        )
+        for key in PLAN_SCALARS:
+            if prior.get(key) != current.get(key):
+                diff.add(ChangeKind.WEAKENING, f"change system {name} {key}")
+        if prior.get("inputs") != current.get("inputs"):
+            kind = ChangeKind.STRENGTHENING if "inputs" not in prior else ChangeKind.WEAKENING
+            diff.add(kind, f"change system {name} inputs")
+        _other_keys(
+            diff,
+            f"system {name}",
+            prior,
+            current,
+            {"paths", "depends_on", "inputs", *PLAN_SCALARS},
+        )
+    _other_keys(
+        diff, "plan", before, after, {"version", "systems", "global_paths", "require_coverage"}
+    )
+
+
+def _diff_runner(diff: PolicyDiff, before: dict[str, Any], after: dict[str, Any]) -> None:
+    """Narrowing the approved harness lets unreviewed fixtures and helpers change."""
+    _list_changes(
+        diff,
+        before.get("harness_inputs"),
+        after.get("harness_inputs"),
+        "drop runner harness input",
+        "add runner harness input",
+    )
+    for key in sorted(RUNNER_DIGESTS):
+        if before.get(key) != after.get(key):
+            diff.add(ChangeKind.REFRESH, f"refresh runner {key}")
+    _other_keys(diff, "runner", before, after, {"harness_inputs", *RUNNER_DIGESTS})
+
+
+COMPANIONS = {"inputs": _diff_inputs, "plan": _diff_plan, "runner": _diff_runner}
+"""Trusted files beside the policy whose loosening also needs approval."""
+
+
 def _approvals(
     policy: dict[str, Any], base_dir: Path, diff: PolicyDiff, baseline: object
 ) -> set[str]:
@@ -217,8 +330,25 @@ def _approvals(
     return approved
 
 
-def diff_policies(before: object, after: object, base_dir: Path) -> PolicyDiff:
-    """Classify every change from ``before`` (an empty dict for a new policy) to ``after``."""
+def _diff_companions(diff: PolicyDiff, companions: dict[str, tuple[object, object]]) -> None:
+    for kind, (old, new) in sorted(companions.items()):
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            raise GateError(f"the {kind} file and its baseline must be JSON objects")
+        if old:
+            COMPANIONS[kind](diff, old, new)
+
+
+def diff_policies(
+    before: object,
+    after: object,
+    base_dir: Path,
+    companions: dict[str, tuple[object, object]] | None = None,
+) -> PolicyDiff:
+    """Classify every change from ``before`` (an empty dict for a new policy) to ``after``.
+
+    ``companions`` maps ``inputs``, ``plan`` or ``runner`` to that file's baseline and current
+    content; a missing baseline is an empty dict, so a new file is all strengthening.
+    """
     if not isinstance(after, dict):
         raise GateError("the current policy must be a JSON object")
     if not isinstance(before, dict):
@@ -239,6 +369,7 @@ def diff_policies(before: object, after: object, base_dir: Path) -> PolicyDiff:
     for key in sorted((set(before) | set(after)) - handled):
         if before and before.get(key) != after.get(key):
             diff.add(ChangeKind.WEAKENING, f"change policy {key}")
+    _diff_companions(diff, companions or {})
     approved = _approvals(after, base_dir, diff, before.get("approvals"))
     diff.unapproved = [
         item.change
