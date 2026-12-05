@@ -7,6 +7,7 @@ import typing
 
 from delivery_assurance import core
 from delivery_assurance import pytest_evidence as evidence
+from delivery_assurance.inputs import file_digest
 
 # Match the pinned TruDAG plugin signature without importing TruDAG for other commands.
 yaml: typing.TypeAlias = str | int | float | bool | list["yaml"] | dict[str, "yaml"]  # noqa: PYI042
@@ -35,7 +36,7 @@ def pytest_evidence(configuration: dict[str, yaml]) -> tuple[float, list[Excepti
         test = verification.get("test") if isinstance(verification, dict) else None
         if not isinstance(test, str) or expected != [test]:
             raise core.GateError("pytest evidence has the wrong test identity")
-        if receipt.get("log_digest") != evidence.file_digest(directory / "pytest.log"):
+        if receipt.get("log_digest") != file_digest(directory / "pytest.log"):
             raise core.GateError("protected pytest log digest does not match the evidence")
         outcome = receipt.get("outcome")
         if outcome not in ("pass", "fail", "skipped", "incomplete"):

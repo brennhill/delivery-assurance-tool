@@ -3,6 +3,7 @@
 import hashlib
 import json
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 
 from delivery_assurance.core import (
@@ -120,3 +121,21 @@ def has_system_assumptions(required: dict[str, EvaluationRequirement]) -> bool:
         for item in required.values()
         for assumption in item.assumptions
     )
+
+
+def render_policy(value: object, indent: int = 0) -> str:
+    """Render parsed JSON while preserving decimal precision in policy metadata."""
+    if isinstance(value, Decimal):
+        return str(value)
+    if isinstance(value, dict) and value:
+        rows = [
+            f"{json.dumps(key)}: {render_policy(item, indent + 2)}" for key, item in value.items()
+        ]
+        opening, closing = "{", "}"
+    elif isinstance(value, list) and value:
+        rows = [render_policy(item, indent + 2) for item in value]
+        opening, closing = "[", "]"
+    else:
+        return json.dumps(value, allow_nan=False)
+    padding = " " * (indent + 2)
+    return opening + "\n" + padding + (",\n" + padding).join(rows) + "\n" + " " * indent + closing

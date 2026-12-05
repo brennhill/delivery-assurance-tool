@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -25,14 +24,13 @@ from delivery_assurance.criteria import (
     scan,
     select_test,
 )
+from delivery_assurance.inputs import file_digest, input_digest
 
 MAX_RECORD_BYTES = 64 * 1024
+harness_digest = input_digest
+"""Fingerprint the approved harness closure; the same algorithm as ``inputs.input_digest``."""
+
 EVIDENCE_DIR = "DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR"
-
-
-def file_digest(path: Path) -> str:
-    with path.open("rb") as stream:
-        return "sha256:" + hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def read_snapshot(path: Path, label: str) -> tuple[object, str]:
@@ -109,47 +107,6 @@ class Runner:
         return runner
 
 
-def fail_walk(error: OSError) -> None:
-    raise error
-
-
-def harness_digest(root: Path, inputs: tuple[str, ...]) -> str:
-    """Fingerprint an approved closure of harness files and directory trees."""
-    files: set[Path] = set()
-    for name in inputs:
-        path = root / name
-        if not path.resolve().is_relative_to(root.resolve()) or not path.exists():
-            raise GateError(f"invalid harness input {name!r}")
-        if path.is_dir():
-            for directory, children, names in os.walk(path, onerror=fail_walk):
-                for child in children:
-                    if (Path(directory) / child).is_symlink():
-                        raise GateError(
-                            f"harness directory symlink is unsupported: {Path(directory) / child}"
-                        )
-                children[:] = [
-                    child
-                    for child in children
-                    if child
-                    not in {
-                        ".git",
-                        "__pycache__",
-                        ".pytest_cache",
-                    }
-                ]
-                files.update(Path(directory) / file for file in names if not file.endswith(".pyc"))
-        else:
-            files.add(path)
-    digest = hashlib.sha256()
-    for path in sorted(files):
-        if not path.resolve().is_relative_to(root.resolve()):
-            raise GateError(f"harness input escapes its root: {path}")
-        if not path.is_file():
-            raise GateError(f"harness input is not a regular file: {path}")
-        digest.update(json.dumps([str(path.relative_to(root)), file_digest(path)]).encode("utf-8"))
-    return "sha256:" + digest.hexdigest()
-
-
 @dataclass(frozen=True)
 class EvidenceRun:
     root: Path
@@ -175,7 +132,7 @@ def verify_harness(run: EvidenceRun, runner: Runner, test: Path, *, after: bool 
     for path in required:
         if not any(path.resolve().is_relative_to(approved) for approved in inputs):
             raise GateError(f"pytest harness input is outside the approved inputs: {path}")
-    if harness_digest(run.root, runner.harness_inputs) != runner.harness_digest:
+    if input_digest(run.root, runner.harness_inputs) != runner.harness_digest:
         reason = "changed during verification" if after else "differs from the approved digest"
         raise GateError(f"pytest harness {reason}")
 
@@ -304,7 +261,7 @@ def initialize_runner(request: RunnerInit, probe: InterpreterProbe) -> str:
         "pytest_version": probe.pytest_version(request.python),
         "toolchain_digest": _digest(probe.toolchain_digest(request.python), "toolchain_digest"),
         "harness_inputs": list(request.harness_inputs),
-        "harness_digest": harness_digest(request.root, request.harness_inputs),
+        "harness_digest": input_digest(request.root, request.harness_inputs),
     }
     spec_dir.mkdir(parents=True, exist_ok=True)
     publish_text(request.spec, json.dumps(specification, indent=2) + "\n")

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import os
-from decimal import Decimal
 from typing import TYPE_CHECKING, Any, Protocol
 
 from delivery_assurance.core import GateError, publish_text, read_json
@@ -20,6 +19,7 @@ from delivery_assurance.criteria import (
     item_name,
     select_test,
 )
+from delivery_assurance.policy import render_policy
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -202,24 +202,6 @@ def load_generation_policy(policy: Path) -> dict[str, Any]:
     return data
 
 
-def policy_json(value: object, indent: int = 0) -> str:
-    """Render parsed JSON while preserving decimal precision in policy metadata."""
-    if isinstance(value, Decimal):
-        return str(value)
-    if isinstance(value, dict) and value:
-        rows = [
-            f"{json.dumps(key)}: {policy_json(item, indent + 2)}" for key, item in value.items()
-        ]
-        opening, closing = "{", "}"
-    elif isinstance(value, list) and value:
-        rows = [policy_json(item, indent + 2) for item in value]
-        opening, closing = "[", "]"
-    else:
-        return json.dumps(value, allow_nan=False)
-    padding = " " * (indent + 2)
-    return opening + "\n" + padding + (",\n" + padding).join(rows) + "\n" + " " * indent + closing
-
-
 def serialize_generation_policy(
     data: dict[str, Any] | None, decision: str, fingerprints: dict[str, str], retained: set[str]
 ) -> str | None:
@@ -234,6 +216,6 @@ def serialize_generation_policy(
     entries.update(fingerprints)
     data["decisions"][decision] = dict(sorted(entries.items()))
     try:
-        return policy_json(data) + "\n"
+        return render_policy(data) + "\n"
     except (ValueError, TypeError, RecursionError) as error:
         raise ConfigurationError(f"cannot serialize criteria policy: {error}") from error

@@ -18,12 +18,12 @@ from delivery_assurance.adapters.pytest_runner import PytestWorkerRunner
 from delivery_assurance.adapters.pytest_worker import TestObservation, toolchain_digest
 from delivery_assurance.cli.pytest_evidence import main
 from delivery_assurance.criteria import TestSelection
+from delivery_assurance.inputs import file_digest
 from delivery_assurance.pytest_evidence import (
     EVIDENCE_DIR,
     EvidenceRun,
     PytestResult,
     Runner,
-    file_digest,
     harness_digest,
     observe_test,
     produce,

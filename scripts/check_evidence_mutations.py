@@ -23,7 +23,7 @@ MUTATIONS = (
         "if False:",
     ),
     Mutation(
-        "delivery_assurance/pytest_evidence.py",
+        "delivery_assurance/inputs.py",
         "file_digest(path)]",
         '"ignored"]',
     ),

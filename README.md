@@ -95,7 +95,7 @@ A consumer can declare an assumption such as `system:billing/charge-atomicity@1`
 
 ## Policy and validator results
 
-The [example policy](examples/policy.json) has integer `version` 1 and a `decisions` object. Each decision maps an explicit, nonempty set of evaluation IDs to trusted fingerprints in the form `sha256:<64 lowercase hex digits>`. Use normative leaf statements with direct validators. Derive each fingerprint from the inputs that define that evaluation, including its check implementation and relevant configuration or fixtures. Change the fingerprint when those inputs change, even if the statement ID stays the same.
+The [example policy](examples/policy.json) has integer `version` 1 and a `decisions` object. Each decision maps an explicit, nonempty set of evaluation IDs to trusted fingerprints in the form `sha256:<64 lowercase hex digits>`. Use normative leaf statements with direct validators. Derive each fingerprint from the inputs that define that evaluation, including its check implementation and relevant configuration or fixtures. Change the fingerprint when those inputs change, even if the statement ID stays the same. Declare those inputs so the fingerprint follows them automatically, as described in [Derive fingerprints from declared inputs](#derive-fingerprints-from-declared-inputs).
 
 A version 2 policy uses the same decision and evaluation IDs. Each evaluation value is an obligation with these required fields.
 
@@ -119,6 +119,30 @@ An optional `verification` object requires the validator to report the same evid
 A bounded-model pass means the validator completed exploration within those bounds. A proof pass means all named obligations were discharged under the declared assumptions. A verified counterexample is a contradiction. Timeouts, unknown results, and undischarged obligations are incomplete. An exhaustive [lease model example](examples/lease_model.py) tests the bounded-model path and produces a counterexample when the model allows expired workers to commit.
 
 Use `delivery_assurance.obligation_fingerprint(evaluation_id, observed_definition)` in a trusted validator to produce the result fingerprint once it has verified the observed definition. The fingerprint covers the whole obligation and its evaluation ID. Editing any field makes a result for the previous definition stale. Candidate and environment are still checked separately. Criteria generation can write TSF files for either version. Its optional `--policy` refresh supports version 1 policies.
+
+### Derive fingerprints from declared inputs
+
+A fingerprint maintained by hand can go stale silently. A check changes, nobody updates the policy, and the gate keeps accepting evidence for the old check. To prevent that, declare each evaluation's inputs in an inputs manifest next to the policy.
+
+```json
+{
+  "version": 1,
+  "root": "..",
+  "evaluations": {
+    "EVAL-001": {"fingerprint": ["checks/readiness.py", "fixtures/readiness"]},
+    "OBL-001": {"evaluation": ["tests/test_lease.py"], "configuration": ["pytest.ini"]}
+  }
+}
+```
+
+Paths are files or directories relative to `root`, which is itself relative to the manifest. A version 1 entry's fingerprint is the digest of its `fingerprint` inputs. A version 2 obligation takes its `evaluation` and `configuration` digests from inputs of the same names. Its obligation fingerprint, and therefore any earlier evidence, changes with them.
+
+```sh
+delivery-assurance fingerprints --policy policy.json --inputs policy.inputs.json          # check
+delivery-assurance fingerprints --policy policy.json --inputs policy.inputs.json --write  # refresh
+```
+
+The check exits 1 when a policy digest disagrees with its declared inputs or a declaration matches no required evaluation. It exits 2 for an invalid manifest or input. Evaluations without declared inputs are listed as notes. Run the check in CI so an input edit cannot merge without a policy update through your protected review. A trusted validator recomputes the same digest from the observed inputs with `delivery_assurance.inputs.input_digest(root, paths)`.
 
 A trusted validator verifies evidence using the project's existing verifier. At the end of its evaluation, it appends a JSON line to the fresh path supplied by the gate in `DELIVERY_ASSURANCE_RESULTS_FILE`. Without that environment variable, a validator can still support standalone `trudag score` by returning its score as usual. The [synthetic validator](examples/tsf/.dotstop_extensions/validators.py) shows the append and score contract.
 

@@ -11,7 +11,8 @@ from pathlib import Path
 import pytest
 
 from delivery_assurance.adapters.pytest_worker import toolchain_digest
-from delivery_assurance.pytest_evidence import EVIDENCE_DIR, file_digest, harness_digest
+from delivery_assurance.inputs import file_digest
+from delivery_assurance.pytest_evidence import EVIDENCE_DIR, harness_digest
 from examples.demo import run
 
 ROOT = Path(__file__).resolve().parents[1]
