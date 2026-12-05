@@ -1,11 +1,12 @@
 """Gate a delivery decision on explicitly required Eclipse TSF evaluations."""
 
+import contextlib
 import tempfile
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Protocol, cast
+from typing import Any, Protocol, cast
 
 from delivery_assurance.core import (
     CONTRADICTION,
@@ -22,6 +23,12 @@ from delivery_assurance.policy import (
     has_system_assumptions,
     required_evaluations,
     valid_verification,
+)
+from delivery_assurance.summary import (
+    EvaluationRecord,
+    decision_result,
+    records_as_json,
+    write_summary,
 )
 
 GATE = "@gate"
@@ -71,6 +78,7 @@ class GateRequest:
 class GateResult:
     diagnostics: list[Diagnostic]
     run_dir: Path | None
+    records: tuple[EvaluationRecord, ...] = ()
 
     @property
     def status(self) -> int:
@@ -224,13 +232,52 @@ def verify_gate(
         scores = load_scores(dump_path)
         results = load_results(results_path)
     except GateError as error:
-        return GateResult([Diagnostic(GATE, INCOMPLETE, str(error), log)], run_dir)
+        result = GateResult([Diagnostic(GATE, INCOMPLETE, str(error), log)], run_dir)
+        _summarize(request, result)
+        return result
 
     diagnostics = []
+    records = []
     for ident, requirement in sorted(required.items()):
         status, message, evidence = check_evaluation(
             scores[ident], results[ident], evidence_scope(request, requirement)
         )
         if status:
             diagnostics.append(Diagnostic(ident, status, message, log, evidence))
-    return GateResult(diagnostics, run_dir)
+        elif len(results[ident]) == 1:
+            evidence = cast("str", results[ident][0].get("evidence"))
+        records.append(
+            EvaluationRecord(
+                ident,
+                decision_result(status),
+                evidence,
+                requirement.fingerprint,
+                message,
+                requirement.property_ref,
+                requirement.verification,
+            )
+        )
+    result = GateResult(diagnostics, run_dir, tuple(records))
+    _summarize(request, result)
+    return result
+
+
+def gate_summary(request: GateRequest, result: GateResult) -> dict[str, Any]:
+    return {
+        "decision": request.decision,
+        "result": decision_result(result.status),
+        "candidate": request.candidate,
+        "environment": request.environment,
+        "policy": str(request.policy),
+        "workspace": str(request.workspace),
+        "decision_errors": [item.message for item in result.diagnostics if item.ident == GATE],
+        "evaluations": records_as_json(list(result.records)),
+    }
+
+
+def _summarize(request: GateRequest, result: GateResult) -> None:
+    """Write the reviewer summary; a summary that cannot be written never changes the decision."""
+    if result.run_dir is None:
+        return
+    with contextlib.suppress(OSError):
+        write_summary(result.run_dir, gate_summary(request, result))

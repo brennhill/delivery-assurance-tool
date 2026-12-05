@@ -59,7 +59,7 @@ def receipt(ident, outcome, **overrides):
     }
 
 
-class GateTests(unittest.TestCase):
+class GateCase(unittest.TestCase):
     def setUp(self):
         root = tempfile.TemporaryDirectory()
         self.addCleanup(root.cleanup)
@@ -128,6 +128,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual(result.returncode, status, result.stderr)
         self.assertEqual(result.stdout, "")
 
+
+class GateTests(GateCase):
     def test_unrepresentable_timeout_is_incomplete(self):
         result = self.gate(timeout="1" * 400)
         self.assert_status(result, 2)

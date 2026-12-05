@@ -1,5 +1,6 @@
 """Select and verify independently rooted TSF graphs for an application."""
 
+import contextlib
 import json
 import re
 import tempfile
@@ -7,16 +8,24 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
-from typing import NotRequired, Protocol, TypedDict, cast
+from typing import Any, NotRequired, Protocol, TypedDict, cast
 
 from delivery_assurance.core import INCOMPLETE, GateError, matches, publish_text, read_json
 from delivery_assurance.fingerprints import load_inputs
-from delivery_assurance.gate import GATE, Diagnostic, GateRequest, GraphScorer, verify_gate
+from delivery_assurance.gate import (
+    GATE,
+    Diagnostic,
+    GateRequest,
+    GraphScorer,
+    gate_summary,
+    verify_gate,
+)
 from delivery_assurance.policy import (
     SYSTEM_ASSUMPTION_PREFIX,
     EvaluationRequirement,
     required_evaluations,
 )
+from delivery_assurance.summary import decision_result, write_summary
 
 SYSTEM_ID = re.compile(r"[a-z][a-z0-9-]*")
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -388,6 +397,7 @@ def verify_systems(
             + "\n",
         )
         gaps = []
+        report = None
         if request.base is not None and request.repo is not None:
             report = coverage(system_plan, plan.policies, changes, request.repo)
             publish_text(run_dir / "coverage.json", json.dumps(report.as_json(), indent=2) + "\n")
@@ -401,8 +411,10 @@ def verify_systems(
         for ident, messages in sorted(plan.findings.items())
         for message in messages
     ]
+    summaries: dict[str, dict[str, Any]] = {}
     for ident in selected:
         if not plan.policies[ident]:
+            summaries[ident] = _failed_system(plan.findings.get(ident, []))
             continue
         system = systems[ident]
         workspace = system["workspace"]
@@ -413,20 +425,46 @@ def verify_systems(
                 raise GateError("system must use an independent TSF Git root")
         except (GateError, OSError, RuntimeError, ValueError) as exc:
             diagnostics.append(Diagnostic(f"{ident}/{GATE}", INCOMPLETE, str(exc)))
+            summaries[ident] = _failed_system([str(exc)])
             continue
+        gate_request = GateRequest(
+            workspace=workspace,
+            policy=system["policy"],
+            decision=system["decision"],
+            candidate=request.candidate,
+            environment=request.environment,
+            log_dir=system_logs,
+            artifact_digest=request.artifact_digest,
+            runner_digest=request.runner_digest,
+        )
         result = verify_gate(
-            GateRequest(
-                workspace=workspace,
-                policy=system["policy"],
-                decision=system["decision"],
-                candidate=request.candidate,
-                environment=request.environment,
-                log_dir=system_logs,
-                artifact_digest=request.artifact_digest,
-                runner_digest=request.runner_digest,
-            ),
+            gate_request,
             scorer,
             plan.policies[ident],
         )
         diagnostics.extend(item.scoped(ident) for item in result.diagnostics)
-    return SystemsResult(diagnostics, run_dir, tuple(selected), reason, tuple(changes))
+        summaries[ident] = gate_summary(gate_request, result)
+        summaries[ident]["decision_errors"] = [
+            *plan.findings.get(ident, []),
+            *summaries[ident]["decision_errors"],
+        ]
+    outcome = SystemsResult(diagnostics, run_dir, tuple(selected), reason, tuple(changes))
+    with contextlib.suppress(OSError):
+        write_summary(
+            run_dir,
+            {
+                "decision": "systems",
+                "result": decision_result(outcome.status),
+                "candidate": request.candidate,
+                "environment": request.environment,
+                "reason": reason,
+                "decision_errors": [d.message for d in diagnostics if d.ident == GATE],
+                "systems": summaries,
+                "coverage": report.as_json() if report is not None else None,
+            },
+        )
+    return outcome
+
+
+def _failed_system(errors: list[str]) -> dict[str, Any]:
+    return {"result": "incomplete", "decision_errors": errors, "evaluations": []}
