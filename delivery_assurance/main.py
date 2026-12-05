@@ -3,13 +3,18 @@
 import sys
 from collections.abc import Callable
 
-from delivery_assurance import evidence, gating, traceability
+from delivery_assurance import evidence, gating, onboarding, traceability
 from delivery_assurance.platform.documents import INCOMPLETE
 from delivery_assurance.platform.release import tool_version
 
 
 def _commands() -> dict[str, Callable[[list[str]], int]]:
-    return {**gating.commands(), **evidence.commands(), **traceability.commands()}
+    return {
+        **gating.commands(),
+        **evidence.commands(),
+        **traceability.commands(),
+        **onboarding.commands(),
+    }
 
 
 def main(argv: list[str] | None = None) -> int:

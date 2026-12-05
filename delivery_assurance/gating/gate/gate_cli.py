@@ -27,7 +27,8 @@ def gate_cli_main(argv: list[str]) -> int:
         prog="delivery-assurance",
         description=__doc__,
         allow_abbrev=False,
-        epilog="Other commands (each accepts --help): systems (gate several graphs), criteria "
+        epilog="Other commands (each accepts --help): init (scaffold a first setup), doctor "
+        "(diagnose a setup), systems (gate several graphs), criteria "
         "(link criteria to tests), pytest-evidence [init|sensitivity] (produce evidence), "
         "fingerprints (derive policy digests), policy-diff (review weakening changes).",
     )

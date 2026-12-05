@@ -22,7 +22,7 @@ You do not need every feature on day one. Adopt the tool in steps. Each step sta
 | --- | --- | --- | --- |
 | 1. See it work | A passing and a failing gate on a synthetic graph | `examples/demo.py` | 5 minutes |
 | 2. Name your guarantees | Every success criterion has a stable ID and a linked test | `criteria` | 1 hour |
-| 3. Gate one guarantee | CI blocks a merge when that test's evidence is missing, stale, or failing | `criteria --from-test`, `pytest-evidence`, gate | half a day |
+| 3. Gate one guarantee | CI blocks a merge when that test's evidence is missing, stale, or failing | `init`, `criteria --from-test`, `pytest-evidence`, `doctor`, gate | half a day |
 | 4. Keep evidence honest | Fingerprints follow their inputs, and loosening the policy needs a recorded approval | `fingerprints`, `policy-diff` | 1 hour |
 | 5. Prove the checks can fail | Each required test must catch declared faults | `pytest-evidence sensitivity`, `--sensitivity-receipts` | per guarantee |
 | 6. Scale out | Per-system graphs, affected-only runs, coverage gaps, signed evidence | `systems`, `require_coverage`, `signing` | as needed |
@@ -31,7 +31,13 @@ You do not need every feature on day one. Adopt the tool in steps. Each step sta
 
 This walkthrough follows one guarantee from a requirement to a blocking CI job. It uses a CSV importer that must leave the database unchanged when it rejects a row. The [importer example](examples/importer) contains a complete version you can run.
 
-1. **Install** the tool and `trudag` as described in [Install](#install). Run `python3 examples/demo.py "$(mktemp -d)/pass"` from a source checkout and confirm that it exits 0 with no output.
+1. **Install** the tool and `trudag` as described in [Install](#install). Run `python3 examples/demo.py "$(mktemp -d)/pass"` from a source checkout and confirm that it exits 0 with no output. Then scaffold the files the later steps use:
+
+   ```sh
+   delivery-assurance init --root .   # writes assurance/policy.json, inputs.json and criteria.json
+   ```
+
+   `init` writes a version 1 policy whose `merge` decision lists no evaluations yet, an empty inputs manifest, and the default criteria discovery settings. It refuses to overwrite an existing file and exits 2 naming it. It prints the remaining commands with your paths filled in, using the workspace assurance/tsf; set WORKSPACE=assurance/tsf to follow the commands below. Use `--dir` for another directory, `--decision` for another decision name, and `--system NAME --paths PREFIX...` to also write a one-system plan.json for `systems`. The gate refuses a decision with no evaluations, so the policy blocks until step 4 adds the first entry.
 
 2. **Write the guarantee as a success criterion** in a requirement document in your repository, for example docs/goals/importer.md:
 
@@ -53,7 +59,7 @@ This walkthrough follows one guarantee from a requirement to a blocking CI job. 
    delivery-assurance criteria --root .                # run in CI and in a commit hook
    ```
 
-4. **Register the evaluation** in a TruDAG workspace, a separate Git repository that holds the assurance graph. The command prints a policy entry. Review it and add it to your protected `policy.json` under the `merge` decision. Then commit the workspace, because `trudag score` reads committed items.
+4. **Register the evaluation** in a TruDAG workspace, a separate Git repository that holds the assurance graph. The command prints a policy entry. Review it and add it to your protected `policy.json` under the `merge` decision (the one `init` wrote). Then commit the workspace, because `trudag score` reads committed items.
 
    ```sh
    mkdir -p "$WORKSPACE" && (cd "$WORKSPACE" && git init -q && trudag init)
@@ -75,7 +81,14 @@ This walkthrough follows one guarantee from a requirement to a blocking CI job. 
 
    The runner file records absolute interpreter and configuration paths. Create it in the environment where CI runs the producer.
 
-6. **Produce evidence and gate it.** This is the CI job. Evidence binds to the exact artifact, environment, runner, and test. The candidate is the artifact's digest in `sha256:<hex>` form.
+6. **Check the setup, then produce evidence and gate it.** Before the first gate run, `doctor` checks that `trudag` runs and can load this tool's validator, that the workspace is a committed TruDAG graph with an item for each required evaluation, and that the policy, evidence environment, fingerprints and runner are usable. It changes nothing, prints `ok` or `problem ... Fix: ...` per check, and exits 2 on any problem.
+
+   ```sh
+   delivery-assurance doctor --workspace "$WORKSPACE" --policy assurance/policy.json --decision merge \
+     --inputs assurance/inputs.json --runner assurance/runner.json --runner-digest "$RUNNER_DIGEST"
+   ```
+
+   The gate itself is the CI job. Evidence binds to the exact artifact, environment, runner, and test. The candidate is the artifact's digest in `sha256:<hex>` form.
 
    ```sh
    ARTIFACT_DIGEST="sha256:$(shasum -a 256 "$ARTIFACT" | cut -d' ' -f1)"
@@ -117,6 +130,8 @@ Coding assistants can guide this flow interactively. See [Onboard with agent ski
 
 | Command | Purpose | Exit 1 means | Exit 2 means |
 | --- | --- | --- | --- |
+| `delivery-assurance init` | Write a starting policy, inputs manifest, criteria settings and optional system plan | — | a file exists or could not be written |
+| `delivery-assurance doctor` | Check trudag, its validator plugin, the workspace, policy and environment before the first gate run | — | a check found a problem |
 | `delivery-assurance` | Gate one decision on one TSF graph | a required guarantee was contradicted | evidence is missing, stale, skipped, unsigned, or the input is unusable |
 | `delivery-assurance systems` | Gate selected, affected, or all systems | as above, in any selected system | as above, plus uncovered changes when the plan requires coverage |
 | `delivery-assurance criteria` | Check that criteria have IDs, tests, and passing results | findings | invalid configuration |
@@ -555,6 +570,8 @@ Upload `$LOGS` as a build artifact even when a step fails. Link its summary.md f
 
 ## Troubleshooting
 
+Before reading individual messages, run `delivery-assurance doctor` with the gate's `--workspace`, `--policy` and `--decision`. It names each setup problem with its fix, such as `trudag` missing its validator plugin, uncommitted graph items, a required evaluation without an item, or a preset `DELIVERY_ASSURANCE_RESULTS_FILE`.
+
 | Message | Cause | Fix |
 | --- | --- | --- |
 | `missing validator result` | The validator raised, timed out, or did not append to `DELIVERY_ASSURANCE_RESULTS_FILE` | Read `score.log` in the run directory. A validator must append one JSON line for each completed evaluation. |
@@ -601,4 +618,4 @@ Ruff enables all stable rule families with exceptions documented in `pyproject.t
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
 
-Last checked at: 2026-12-05T21:52:11Z
+Last checked at: 2026-12-05T22:23:44Z

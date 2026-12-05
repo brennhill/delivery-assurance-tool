@@ -104,3 +104,33 @@ class GitCli:
         return self._output(
             repo, log_dir / "git-show.log", FILE_OUTPUT_LIMIT_BYTES, "show", f"{commit}:{path}"
         )
+
+    def head_commit(self, workspace: Path, log_dir: Path) -> str:
+        """Return the full ID of the checkout's HEAD commit; fail when it has none."""
+        head = self._output(
+            workspace,
+            log_dir / "git-head.log",
+            TOPLEVEL_OUTPUT_LIMIT_BYTES,
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "HEAD^{commit}",
+        )
+        return os.fsdecode(head.strip())
+
+    def uncommitted_paths(self, workspace: Path, log_dir: Path) -> list[str]:
+        """Return repository-relative paths under ``workspace`` that differ from HEAD."""
+        status = self._output(
+            workspace,
+            log_dir / "git-status.log",
+            DIFF_OUTPUT_LIMIT_BYTES,
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--no-renames",
+            "--untracked-files=all",
+            "--ignore-submodules=none",
+            "--",
+            ".",
+        )
+        return [os.fsdecode(entry[3:]) for entry in status.split(b"\0") if entry]
