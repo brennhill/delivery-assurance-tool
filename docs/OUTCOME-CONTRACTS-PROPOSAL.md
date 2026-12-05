@@ -1096,3 +1096,88 @@ runtime capability with executable evidence before claiming support for those do
 this review; the semantics of missing evidence, required observations, negative controls,
 candidate/environment scoping and reuse of existing TSF delivery decisions are the
 fundamental design constraints.
+
+## Significant asynchronous operation invariants
+
+Significant asynchronous operations are classified as `asynchronous` in the protected contract's
+`significance` list and must contain the following `concurrency` section. The protected inventory
+independently lists the exact operation IDs in `asynchronous_operations` (empty for synchronous
+inventories); admission rejects a mismatch even if a candidate's contract lock was regenerated. An owner reviews the
+source boundary inventory and classification before approving the contract lock; the controller
+must not permit candidate-controlled relabeling to exempt an operation. Existing synchronous
+contracts remain unchanged. Projects discover entrypoints, queue registrations, provider adapters,
+conditional publication and read projections from their respective configured static boundaries
+where feasible and review unresolved boundaries explicitly.
+
+```yaml
+concurrency:
+  roles:
+    admission: command
+    queue: {not_applicable: no durable queue; process-local operation}
+    dispatch: execution
+    provider: {not_applicable: no external provider}
+    publication: storage
+    read: projection
+  lifecycle:
+    initial: accepted
+    states:
+      accepted: immutable accepted command
+      complete: conditionally published result
+      stale: version superseded before publication
+    transitions:
+      - {from: accepted, to: complete, role: publication, condition: exact witness is current}
+      - {from: accepted, to: stale, role: publication, condition: witness superseded}
+  witness:
+    type: FrozenExecutionWitness
+    identity:
+      resource-version: {type: ResourceRevision, meaning: immutable actual execution target revision}
+    metadata:
+      display-label: {type: string, meaning: presentation only, not identity}
+  actual_use:
+    roles: [dispatch, publication]
+    condition: verify accepted resource and exact revision at actual use
+  publication:
+    condition: exact resource revision still matches the accepted witness
+    transaction: check identity and publish atomically in the authoritative store
+  resolver: existing resource revision owner resolves actual execution inputs
+  interleavings:
+    - id: before-dispatch
+      pause: admission
+      mutate: commit a competing resource revision
+      resume: dispatch
+      persistence: real isolated database
+      clause: dispatch-identity
+    - id: before-publication
+      pause: dispatch
+      mutate: commit a competing revision during computation
+      resume: publication
+      persistence: real isolated database
+      clause: stale-publication
+    - id: before-read
+      pause: publication
+      mutate: supersede the published revision
+      resume: read
+      persistence: real isolated database
+      clause: projection-identity
+  recovery:
+    idempotency: retry uses accepted identity; durable children have stable unique keys
+    replay_clause: retry-preservation
+```
+
+Each applicable role maps to an existing named observation boundary; an inapplicable role has an
+explicit reviewed reason. Admission and dispatch are always required. Each interleaving binds a
+separate existing invariant, identity or preservation clause; the existing gate requires paired
+native controls in every enrolled phase and the protected `native-test-result-v1` capability. All
+applicable roles must be represented, and native tests must observe the bound pause and resume
+boundaries. Recovery binds a separate recovery clause and durable replay assertion. The declaration
+and proof inputs are already included in protected lock/graph fingerprints. No looser candidate
+assertion or changed identity can reuse old evidence.
+
+The controller and reviewers must check the semantics of the declared witness, transitions,
+conditional transaction, and test fixture. A field labelled `identity` does not itself prove that
+it corresponds to the actual input. A role named `publication` is not itself an atomic write. Use
+an explicit deterministic pause at the actual boundary, mutate via a real committed operation,
+resume, and assert durable state/read identity. Do not rely on sleeps or timing luck. A deliberately
+removed guard, wrong witness, stale effect or duplicate child must fail the same oracle; setup
+failure alone is incomplete. The existing protected native result adapter authenticates the exact
+assertion's pass/fail, candidate and oracle, not the domain semantics of its implementation.
