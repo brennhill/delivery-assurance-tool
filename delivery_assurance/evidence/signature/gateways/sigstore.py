@@ -11,10 +11,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from delivery_assurance.evidence.signature.signature_domain import SignatureUnavailableError
 from delivery_assurance.gating.policy.policy_domain import SignerIdentity
 
 if TYPE_CHECKING:
     from sigstore.verify import Verifier
+    from sigstore.verify.policy import VerificationPolicy
 
 BUNDLE_LIMIT_BYTES = 1024 * 1024
 EVIDENCE_LIMIT_BYTES = 16 * 1024 * 1024
@@ -49,6 +51,13 @@ def _statement_problem(payload_type: str, payload: bytes, digest: str) -> str | 
     return None
 
 
+def _identity_policy(signers: tuple[SignerIdentity, ...]) -> "VerificationPolicy":
+    from sigstore.verify.policy import AnyOf, Identity  # noqa: PLC0415
+
+    policies = [Identity(identity=item.identity, issuer=item.issuer) for item in signers]
+    return policies[0] if len(policies) == 1 else AnyOf(list(policies))
+
+
 @dataclass(frozen=True)
 class SigstoreVerifier:
     offline: bool = False
@@ -58,7 +67,6 @@ class SigstoreVerifier:
         try:
             from sigstore.errors import Error  # noqa: PLC0415
             from sigstore.models import Bundle  # noqa: PLC0415
-            from sigstore.verify.policy import Identity  # noqa: PLC0415
         except ImportError:
             return MISSING
         try:
@@ -67,13 +75,52 @@ class SigstoreVerifier:
             document = json.loads(raw)
             parsed = Bundle.from_json(raw)
             verifier = self.verifier_factory(offline=self.offline)
-            policy = Identity(identity=signer.identity, issuer=signer.issuer)
+            policy = _identity_policy((signer,))
             if isinstance(document, dict) and "dsseEnvelope" in document:
                 payload_type, payload = verifier.verify_dsse(parsed, policy)
                 return _statement_problem(
                     payload_type, payload, hashlib.sha256(content).hexdigest()
                 )
             verifier.verify_artifact(content, parsed, policy)
+        except (Error, OSError, ValueError) as error:
+            return f"signature verification failed: {error}"
+        return None
+
+    def verify_statement(self, statement: Path, bundle: Path, signer: SignerIdentity) -> str | None:
+        """Verify a DSSE bundle whose payload is byte-for-byte the statement file."""
+        try:
+            from sigstore.errors import Error  # noqa: PLC0415
+            from sigstore.models import Bundle  # noqa: PLC0415
+        except ImportError:
+            return MISSING
+        try:
+            content = _read(statement, BUNDLE_LIMIT_BYTES)
+            parsed = Bundle.from_json(_read(bundle, BUNDLE_LIMIT_BYTES))
+            verifier = self.verifier_factory(offline=self.offline)
+            payload_type, payload = verifier.verify_dsse(parsed, _identity_policy((signer,)))
+        except (Error, OSError, ValueError) as error:
+            return f"signature verification failed: {error}"
+        if payload_type != IN_TOTO_PAYLOAD:
+            return f"bundle payload type {payload_type!r} is not an in-toto statement"
+        if payload != content:
+            return "the signed statement differs from the statement file"
+        return None
+
+    def verify_message(
+        self, message: bytes, bundle: Path, signers: tuple[SignerIdentity, ...]
+    ) -> str | None:
+        """Verify a message-signature bundle over ``message`` by any one of ``signers``."""
+        try:
+            from sigstore.errors import Error  # noqa: PLC0415
+            from sigstore.models import Bundle  # noqa: PLC0415
+        except ImportError:
+            raise SignatureUnavailableError(MISSING) from None
+        if not signers:
+            return "no signer identity is declared"
+        try:
+            parsed = Bundle.from_json(_read(bundle, BUNDLE_LIMIT_BYTES))
+            verifier = self.verifier_factory(offline=self.offline)
+            verifier.verify_artifact(message, parsed, _identity_policy(signers))
         except (Error, OSError, ValueError) as error:
             return f"signature verification failed: {error}"
         return None

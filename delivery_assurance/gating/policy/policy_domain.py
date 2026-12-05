@@ -261,10 +261,32 @@ def load_signing(path: Path) -> SignerIdentity | None:
     signing = policy.get("signing") if isinstance(policy, dict) else None
     if signing is None:
         return None
-    if (
-        not isinstance(signing, dict)
-        or signing.keys() != {"identity", "issuer"}
-        or not all(isinstance(value, str) and value.strip() for value in signing.values())
-    ):
+    signer = _signer(signing)
+    if signer is None:
         raise GateError("policy signing needs a nonblank identity and issuer")
-    return SignerIdentity(signing["identity"], signing["issuer"])
+    return signer
+
+
+def _signer(entry: object) -> SignerIdentity | None:
+    if (
+        not isinstance(entry, dict)
+        or entry.keys() != {"identity", "issuer"}
+        or not all(isinstance(value, str) and value.strip() for value in entry.values())
+    ):
+        return None
+    return SignerIdentity(entry["identity"], entry["issuer"])
+
+
+def approver_identities(policy: object) -> tuple[SignerIdentity, ...] | None:
+    """Return the identities that must sign approvals, or None when the policy declares none.
+
+    A declared ``approvers`` list must be nonempty and name a nonblank identity and issuer in
+    every entry; anything else is an unusable policy.
+    """
+    approvers = policy.get("approvers") if isinstance(policy, dict) else None
+    if approvers is None:
+        return None
+    signers = [_signer(entry) for entry in approvers] if isinstance(approvers, list) else []
+    if not signers or None in signers:
+        raise GateError("policy approvers must list objects with a nonblank identity and issuer")
+    return tuple(signer for signer in signers if signer is not None)

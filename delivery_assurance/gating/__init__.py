@@ -21,4 +21,14 @@ def commands() -> dict[str, Callable[[list[str]], int]]:
 
         return policy_change_cli_main(argv)
 
-    return {"": _gate, "systems": _systems, "policy-diff": _policy_diff}
+    def _verify_decision(argv: list[str]) -> int:
+        from .attestation.attestation_cli import attestation_cli_main
+
+        return attestation_cli_main(argv)
+
+    return {
+        "": _gate,
+        "systems": _systems,
+        "policy-diff": _policy_diff,
+        "verify-decision": _verify_decision,
+    }

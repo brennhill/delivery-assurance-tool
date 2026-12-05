@@ -6,6 +6,7 @@ import sys
 import tempfile
 from pathlib import Path
 
+from delivery_assurance.evidence.signature.signature_service import message_verifier
 from delivery_assurance.gating.policy.policy_domain import render_policy
 from delivery_assurance.gating.policy_change.policy_change_service import ChangeKind, diff_policies
 from delivery_assurance.platform.arguments import positive_int
@@ -86,7 +87,13 @@ def policy_change_cli_main(argv: list[str]) -> int:
         current = {kind: read_json(path, kind) for kind, path in files.items()}
         baselines = _baselines(args, files)
         companions = {kind: (baselines[kind], current[kind]) for kind in files if kind != "policy"}
-        diff = diff_policies(baselines["policy"], current["policy"], args.policy.parent, companions)
+        diff = diff_policies(
+            baselines["policy"],
+            current["policy"],
+            args.policy.parent,
+            companions,
+            message_verifier(),
+        )
     except (GateError, OSError) as error:
         print(f"delivery-assurance policy-diff: {error}", file=sys.stderr)
         return 2

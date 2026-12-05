@@ -1,8 +1,8 @@
 """Require evidence records signed by an approved identity when the policy asks for it.
 
-The core only defines the boundary; ``adapters.sigstore`` verifies Sigstore bundles and is
-installed with the optional ``sigstore`` extra. Each evidence record is accompanied by a bundle
-at ``<record>.sigstore.json``.
+The core only defines the boundary; ``gateways.sigstore`` verifies Sigstore bundles and
+``gateways.sigstore_signer`` signs decision statements. Both need the optional ``sigstore`` extra.
+Each evidence record is accompanied by a bundle at ``<record>.sigstore.json``.
 """
 
 from pathlib import Path
@@ -17,9 +17,39 @@ BOUND_FIELDS = ("id", "candidate", "fingerprint", "environment", "outcome")
 """Fields the signed record must state with the same values as the validator result."""
 
 
+class SignatureUnavailableError(GateError):
+    """Signatures cannot be checked or made at all, for example without the ``sigstore`` extra."""
+
+
 class AttestationVerifier(Protocol):
     def verify(self, evidence: Path, bundle: Path, signer: SignerIdentity) -> str | None:
         """Return why ``bundle`` does not prove ``signer`` signed ``evidence``, or None."""
+        ...
+
+
+class StatementVerifier(Protocol):
+    def verify_statement(self, statement: Path, bundle: Path, signer: SignerIdentity) -> str | None:
+        """Return why ``bundle`` is not ``signer``'s DSSE envelope of exactly ``statement``."""
+        ...
+
+
+class MessageVerifier(Protocol):
+    def verify_message(
+        self, message: bytes, bundle: Path, signers: tuple[SignerIdentity, ...]
+    ) -> str | None:
+        """Return why ``bundle`` is not a signature over ``message`` by one of ``signers``.
+
+        Raises ``SignatureUnavailableError`` when no signature can be checked at all.
+        """
+        ...
+
+
+class StatementSigner(Protocol):
+    def sign_statement(self, statement: bytes) -> str:
+        """Return a Sigstore bundle (JSON) of ``statement`` as an in-toto DSSE envelope.
+
+        Raises ``GateError`` (``SignatureUnavailableError`` without the extra) when it cannot sign.
+        """
         ...
 
 

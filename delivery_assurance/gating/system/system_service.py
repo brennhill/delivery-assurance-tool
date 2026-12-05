@@ -11,7 +11,15 @@ from pathlib import Path, PurePosixPath
 from typing import Any, NotRequired, Protocol, TypedDict, cast
 
 from delivery_assurance.evidence.fingerprint.fingerprint_service import load_inputs
-from delivery_assurance.evidence.signature.signature_domain import AttestationVerifier
+from delivery_assurance.evidence.signature.signature_domain import (
+    AttestationVerifier,
+    StatementSigner,
+)
+from delivery_assurance.gating.attestation.attestation_domain import (
+    AttestedEvaluation,
+    DecisionRecord,
+)
+from delivery_assurance.gating.attestation.attestation_service import publish_decision
 from delivery_assurance.gating.gate.gate_service import (
     GATE,
     Diagnostic,
@@ -26,6 +34,7 @@ from delivery_assurance.gating.policy.policy_domain import (
     required_evaluations,
 )
 from delivery_assurance.gating.summary.summary_service import decision_result, write_summary
+from delivery_assurance.platform.digests import file_digest
 from delivery_assurance.platform.documents import (
     INCOMPLETE,
     GateError,
@@ -33,6 +42,7 @@ from delivery_assurance.platform.documents import (
     publish_text,
     read_json,
 )
+from delivery_assurance.platform.release import tool_version
 
 SYSTEM_ID = re.compile(r"[a-z][a-z0-9-]*")
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
@@ -388,8 +398,13 @@ def verify_systems(
     source: SourceControl,
     scorer: GraphScorer,
     attestations: AttestationVerifier | None = None,
+    signer: StatementSigner | None = None,
 ) -> SystemsResult:
-    """Select systems, record the selection, and run the gate for each selected graph."""
+    """Select systems, record the selection, and run the gate for each selected graph.
+
+    The run directory gets one summary and one decision statement for the whole run; with
+    ``signer`` that statement is signed, and a run that cannot be signed is incomplete.
+    """
     try:
         system_plan = load_plan(request.plan)
         systems, global_paths = system_plan.systems, system_plan.global_paths
@@ -466,7 +481,33 @@ def verify_systems(
                 "coverage": report.as_json() if report is not None else None,
             },
         )
+    problem = publish_decision(run_dir, _systems_record(request, summaries, outcome.status), signer)
+    if problem is not None:
+        diagnostics.append(Diagnostic(GATE, INCOMPLETE, problem))
     return outcome
+
+
+def _systems_record(
+    request: SystemsRequest, summaries: dict[str, dict[str, Any]], status: int
+) -> DecisionRecord:
+    try:
+        plan_digest: str | None = file_digest(request.plan)
+    except OSError:
+        plan_digest = None
+    return DecisionRecord(
+        decision="systems",
+        candidate=request.candidate,
+        exit_status=status,
+        tool_version=tool_version(),
+        policy_digest=plan_digest,
+        environment=request.environment,
+        evaluations=tuple(
+            AttestedEvaluation(f"{name}/{item['id']}", item["result"], item["fingerprint"])
+            for name, summary in summaries.items()
+            for item in summary["evaluations"]
+        ),
+        policies={name: summary.get("policy_digest") for name, summary in summaries.items()},
+    )
 
 
 def _record_coverage(

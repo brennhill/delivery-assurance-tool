@@ -16,8 +16,14 @@ from delivery_assurance.evidence.sensitivity.sensitivity_domain import (
 )
 from delivery_assurance.evidence.signature.signature_domain import (
     AttestationVerifier,
+    StatementSigner,
     signature_problem,
 )
+from delivery_assurance.gating.attestation.attestation_domain import (
+    AttestedEvaluation,
+    DecisionRecord,
+)
+from delivery_assurance.gating.attestation.attestation_service import publish_decision
 from delivery_assurance.gating.gate.gateways.trudag_scorer import TruDagScorer
 from delivery_assurance.gating.policy.policy_domain import (
     EvaluationRequirement,
@@ -294,8 +300,13 @@ def verify_gate(
     scorer: GraphScorer,
     required: dict[str, EvaluationRequirement] | None = None,
     attestations: AttestationVerifier | None = None,
+    signer: StatementSigner | None = None,
 ) -> GateResult:
-    """Lint and score the graph, then check every required evaluation's evidence."""
+    """Lint and score the graph, then check every required evaluation's evidence.
+
+    The run directory gets the reviewer summary and the decision statement; with ``signer`` the
+    statement is also signed, and a decision that cannot be signed is incomplete.
+    """
     log = None
     run_dir = None
     try:
@@ -325,8 +336,7 @@ def verify_gate(
         results = load_results(results_path)
     except GateError as error:
         result = GateResult([Diagnostic(GATE, INCOMPLETE, str(error), log)], run_dir)
-        _summarize(request, result)
-        return result
+        return _summarize(request, result, signer)
 
     diagnostics = []
     records = []
@@ -359,9 +369,7 @@ def verify_gate(
                 faults,
             )
         )
-    result = GateResult(diagnostics, run_dir, tuple(records))
-    _summarize(request, result)
-    return result
+    return _summarize(request, GateResult(diagnostics, run_dir, tuple(records)), signer)
 
 
 LOG_TAIL_BYTES = 64 * 1024
@@ -398,9 +406,36 @@ def gate_summary(request: GateRequest, result: GateResult) -> dict[str, Any]:
     }
 
 
-def _summarize(request: GateRequest, result: GateResult) -> None:
-    """Write the reviewer summary; a summary that cannot be written never changes the decision."""
+def _decision_record(summary: dict[str, Any], status: int) -> DecisionRecord:
+    """Return what a gate summary attests: the decision, its scope and each evaluation."""
+    return DecisionRecord(
+        decision=summary["decision"],
+        candidate=summary["candidate"],
+        exit_status=status,
+        tool_version=summary["tool_version"],
+        policy_digest=summary["policy_digest"],
+        environment=summary["environment"],
+        evaluations=tuple(
+            AttestedEvaluation(item["id"], item["result"], item["fingerprint"])
+            for item in summary["evaluations"]
+        ),
+    )
+
+
+def _summarize(
+    request: GateRequest, result: GateResult, signer: StatementSigner | None
+) -> GateResult:
+    """Write the summary and decision statement; only a requested signature can block."""
     if result.run_dir is None:
-        return
+        return result
+    summary = gate_summary(request, result)
     with contextlib.suppress(OSError):
-        write_summary(result.run_dir, gate_summary(request, result))
+        write_summary(result.run_dir, summary)
+    problem = publish_decision(result.run_dir, _decision_record(summary, result.status), signer)
+    if problem is None:
+        return result
+    return GateResult(
+        [*result.diagnostics, Diagnostic(GATE, INCOMPLETE, problem)],
+        result.run_dir,
+        result.records,
+    )

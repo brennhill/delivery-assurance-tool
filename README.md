@@ -139,7 +139,8 @@ Coding assistants can guide this flow interactively. See [Onboard with agent ski
 | `delivery-assurance pytest-evidence init` | Write and digest the approved runner specification | — | probe or write failed |
 | `delivery-assurance pytest-evidence sensitivity` | Run a required test under each declared fault | — | receipts could not be produced |
 | `delivery-assurance fingerprints` | Check or refresh policy digests from declared inputs | a digest is stale | invalid manifest |
-| `delivery-assurance policy-diff` | Require approval for weakening policy changes | an unapproved weakening | unusable input |
+| `delivery-assurance policy-diff` | Require approval for weakening policy changes | an unapproved weakening or an invalid approval | unusable input, or signed approvals without the verifier |
+| `delivery-assurance verify-decision` | Verify a signed gate decision for a candidate | the signed decision did not pass | the bundle, signer, statement, candidate, or decision cannot be verified |
 
 Every command accepts `--help`.
 
@@ -337,6 +338,24 @@ When the policy declares `signing`, each passing evaluation is incomplete (exit 
 
 Verification uses the Sigstore public-good trust root. Adding `signing` is a strengthening change for `policy-diff`. Removing it or changing the identity is a weakening change.
 
+### Sign and verify the decision
+
+Each gate and `systems` run writes decision.intoto.json beside summary.json in its run directory. It is an in-toto Statement v1 with predicate type `urn:delivery-assurance:decision:v1`. The predicate records the `decision`, `candidate`, `exit_status`, `tool_version`, `policy_digest`, `environment`, and each evaluation's `id`, `status` and `fingerprint`. A `systems` statement uses the plan's digest as `policy_digest`, prefixes each evaluation with its system, and adds each system's policy digest under `policies`. The statement has no timestamps, so the same decision on the same inputs produces the same bytes. When the candidate is a `sha256:<hex>` digest, the subject is `{"name": "candidate", "digest": {"sha256": "<hex>"}}`. Otherwise the subject is the digest of summary.json.
+
+Add `--sign-decision` to the gate or `systems` to sign the statement in CI with Sigstore keyless signing. The signature uses the job's ambient OIDC identity, for example GitHub Actions with `id-token: write`, and needs the `sigstore` extra. The DSSE bundle is written as decision.intoto.json.sigstore.json. If the extra is missing, no credential is found, or signing fails, the decision is incomplete (exit 2), even when every evaluation passed.
+
+A later stage, such as promotion, checks the signed decision before it trusts it:
+
+```sh
+delivery-assurance verify-decision --statement "$RUN/decision.intoto.json" \
+  --bundle "$RUN/decision.intoto.json.sigstore.json" \
+  --identity "https://github.com/org/app/.github/workflows/assurance.yml@refs/heads/main" \
+  --issuer https://token.actions.githubusercontent.com \
+  --candidate "$ARTIFACT" --decision merge
+```
+
+The command exits 0 when the bundle is a valid signature from that identity over exactly the statement file, the statement covers `--candidate` (and `--decision` when given), and its `exit_status` is 0. It exits 1 for a verified statement of a failing or incomplete decision. Any signature, identity, statement, candidate, or decision mismatch exits 2.
+
 ### Review weakening policy changes
 
 Removing a required evaluation makes the gate easier to pass, and so does loosening its scope. `policy-diff` classifies every change against a baseline:
@@ -363,7 +382,25 @@ delivery-assurance policy-diff --policy assurance/policy.json --lock assurance/p
 
 Add `--inputs`, `--plan` and `--runner` to compare those trusted files too. Each of these counts as weakening: dropping a declared input, unmapping a path, removing a system or dependency, turning off `require_coverage`, or narrowing `harness_inputs`. Runner digest updates count as refreshes. An approval counts only if it was added since the baseline, so an old approval cannot cover a repeated change.
 
-The command exits 1 when a weakening change lacks an approval or an approval is malformed, and 2 for unusable input. Prefer the `--base` form in CI. A pull request can edit the policy and its lock together, but it cannot edit the base commit. The tool checks only the form of an approval record. Your protected review, such as CODEOWNERS on the policy files, authenticates it.
+The command exits 1 when a weakening change lacks an approval or an approval is malformed, and 2 for unusable input. Prefer the `--base` form in CI. A pull request can edit the policy and its lock together, but it cannot edit the base commit. Without `approvers`, the tool checks only the form of an approval record. Your protected review, such as CODEOWNERS on the policy files, authenticates it.
+
+To authenticate approvals in the tool itself, declare who may sign them:
+
+```json
+"approvers": [
+  {"identity": "owner@example.com", "issuer": "https://github.com/login/oauth"}
+]
+```
+
+Then every approval added since the baseline must also name a `bundle`, a path relative to the policy file. The bundle holds a Sigstore signature over the approval's canonical form: the record without `bundle`, as JSON with sorted keys and compact separators. A reviewer signs it like this:
+
+```sh
+python3 -c 'import json, sys; r = json.load(sys.stdin); r.pop("bundle", None); sys.stdout.write(json.dumps(r, sort_keys=True, separators=(",", ":")))' \
+  < approval.json > approval.canonical.json
+sigstore sign --bundle assurance/approvals/remove-merge-EVAL-002.sigstore.json approval.canonical.json
+```
+
+Here approval.json holds the approval record. Add `"bundle": "approvals/remove-merge-EVAL-002.sigstore.json"` to the record in the policy. An unsigned approval, a missing or unverifiable bundle, or a signature from an undeclared identity counts as an invalid approval (exit 1). Without the `sigstore` extra, the command exits 2. When the baseline declares `approvers`, its list applies, so a change cannot add its own signer and approve itself. Adding `approvers` is a strengthening change. Removing or changing them is a weakening change, and its approval must be signed by an approver from the baseline. The gate ignores `approvers`.
 
 A trusted validator verifies evidence using the project's existing verifier. At the end of its evaluation, it appends a JSON line to the fresh path supplied by the gate in `DELIVERY_ASSURANCE_RESULTS_FILE`. Without that environment variable, a validator can still support standalone `trudag score` by returning its score as usual. The [synthetic validator](examples/tsf/.dotstop_extensions/validators.py) shows the append and score contract.
 
@@ -618,4 +655,4 @@ Ruff enables all stable rule families with exceptions documented in `pyproject.t
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
 
-Last checked at: 2026-12-05T22:23:44Z
+Last checked at: 2026-12-05T22:30:53Z

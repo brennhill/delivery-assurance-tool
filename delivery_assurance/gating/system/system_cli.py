@@ -2,7 +2,10 @@
 
 from pathlib import Path
 
-from delivery_assurance.evidence.signature.signature_service import sigstore_verifier
+from delivery_assurance.evidence.signature.signature_service import (
+    sigstore_signer,
+    sigstore_verifier,
+)
 from delivery_assurance.gating.gate.gate_service import GATE, trudag_scorer
 from delivery_assurance.gating.system.system_service import SystemsRequest, verify_systems
 from delivery_assurance.platform.arguments import (
@@ -48,6 +51,11 @@ def system_cli_main(argv: list[str]) -> int:
         "--log-dir", required=True, type=Path, help="parent directory for run evidence"
     )
     parser.add_argument("--trudag", default="trudag", help="trusted trudag executable")
+    parser.add_argument(
+        "--sign-decision",
+        action="store_true",
+        help="sign the decision statement with Sigstore keyless signing (ambient CI identity)",
+    )
     add_limits(parser, "command")
     args = parser.parse_args(argv)
     deadline = Deadline(args.deadline)
@@ -72,6 +80,7 @@ def system_cli_main(argv: list[str]) -> int:
         GitCli(args.timeout, deadline),
         trudag_scorer(executable, args.timeout, deadline),
         sigstore_verifier(),
+        sigstore_signer() if args.sign_decision else None,
     )
     report_all(result.diagnostics)
     return result.status

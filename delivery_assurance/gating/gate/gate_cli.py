@@ -2,7 +2,10 @@
 
 from pathlib import Path
 
-from delivery_assurance.evidence.signature.signature_service import sigstore_verifier
+from delivery_assurance.evidence.signature.signature_service import (
+    sigstore_signer,
+    sigstore_verifier,
+)
 from delivery_assurance.gating.gate.gate_service import (
     GATE,
     GateRequest,
@@ -30,7 +33,8 @@ def gate_cli_main(argv: list[str]) -> int:
         epilog="Other commands (each accepts --help): init (scaffold a first setup), doctor "
         "(diagnose a setup), systems (gate several graphs), criteria "
         "(link criteria to tests), pytest-evidence [init|sensitivity] (produce evidence), "
-        "fingerprints (derive policy digests), policy-diff (review weakening changes).",
+        "fingerprints (derive policy digests), policy-diff (review weakening changes), "
+        "verify-decision (check a signed decision).",
     )
     parser.add_argument("--workspace", required=True, type=Path, help="trusted TSF Git checkout")
     parser.add_argument("--policy", required=True, type=Path, help="trusted versioned policy JSON")
@@ -59,6 +63,11 @@ def gate_cli_main(argv: list[str]) -> int:
     parser.add_argument(
         "--trudag", default="trudag", help="trusted trudag executable (default: trudag on PATH)"
     )
+    parser.add_argument(
+        "--sign-decision",
+        action="store_true",
+        help="sign the decision statement with Sigstore keyless signing (ambient CI identity)",
+    )
     add_limits(parser, "trudag command")
     args = parser.parse_args(argv)
     try:
@@ -80,6 +89,7 @@ def gate_cli_main(argv: list[str]) -> int:
         ),
         trudag_scorer(executable, args.timeout, Deadline(args.deadline)),
         attestations=sigstore_verifier(),
+        signer=sigstore_signer() if args.sign_decision else None,
     )
     report_all(result.diagnostics)
     return result.status

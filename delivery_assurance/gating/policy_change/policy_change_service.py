@@ -7,13 +7,21 @@ shapes ask for review instead of passing quietly. Approvals live in the policy's
 
     {"change": "remove merge/EVAL-001", "approver": "Owner", "date": "2026-12-05",
      "record": "https://example.invalid/review/12"}
+
+When the policy declares top-level ``approvers`` (Sigstore identities), each counted approval must
+also name a ``bundle``: a message signature over ``canonical_approval(record)`` by one of them.
+The baseline's approvers apply when it declares any, so a change cannot approve itself by
+adding a new signer; otherwise the current policy's approvers apply.
 """
 
+import json
 from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
+from delivery_assurance.evidence.signature.signature_domain import MessageVerifier
+from delivery_assurance.gating.policy.policy_domain import SignerIdentity, approver_identities
 from delivery_assurance.platform.documents import URL, GateError, valid_date
 
 IGNORED_KEYS = frozenset({"approvals"})
@@ -180,6 +188,17 @@ def _diff_sensitivity(diff: PolicyDiff, before: Any, after: Any) -> None:
         _diff_faults(diff, ident, prior, current)
 
 
+def _diff_approvers(diff: PolicyDiff, before: Any, after: Any) -> None:
+    if before == after:
+        return
+    if before is None:
+        diff.add(ChangeKind.STRENGTHENING, "require signed approvals")
+    elif after is None:
+        diff.add(ChangeKind.WEAKENING, "stop requiring signed approvals")
+    else:
+        diff.add(ChangeKind.WEAKENING, "change approvers")
+
+
 def _diff_signing(diff: PolicyDiff, before: Any, after: Any) -> None:
     if before == after:
         return
@@ -304,8 +323,50 @@ COMPANIONS = {"inputs": _diff_inputs, "plan": _diff_plan, "runner": _diff_runner
 """Trusted files beside the policy whose loosening also needs approval."""
 
 
+APPROVAL_FIELDS = frozenset({"change", "approver", "date", "record"})
+
+
+def canonical_approval(record: dict[str, Any]) -> bytes:
+    """Return the bytes an approver signs: the record without ``bundle``, sorted and compact."""
+    fields = {key: value for key, value in record.items() if key != "bundle"}
+    return json.dumps(fields, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+@dataclass(frozen=True)
+class ApprovalSigning:
+    """The identities whose signature an approval needs, and the verifier that checks it."""
+
+    signers: tuple[SignerIdentity, ...]
+    verifier: MessageVerifier | None
+
+    def problem(self, record: dict[str, Any], base_dir: Path) -> str | None:
+        bundle = record.get("bundle")
+        if bundle is None:
+            return "is unsigned, the policy requires a bundle signed by a declared approver"
+        path = base_dir / bundle
+        if not path.is_file():
+            return f"bundle {bundle} not found"
+        if self.verifier is None:
+            raise GateError("approvals must be signed but no signature verifier is available")
+        problem = self.verifier.verify_message(canonical_approval(record), path, self.signers)
+        return None if problem is None else f"signature: {problem}"
+
+
+def _is_malformed_approval(record: object) -> bool:
+    return (
+        not isinstance(record, dict)
+        or not APPROVAL_FIELDS <= set(record) <= APPROVAL_FIELDS | {"bundle"}
+        or not all(isinstance(value, str) and value.strip() for value in record.values())
+        or not valid_date(record["date"])
+    )
+
+
 def _approvals(
-    policy: dict[str, Any], base_dir: Path, diff: PolicyDiff, baseline: object
+    policy: dict[str, Any],
+    base_dir: Path,
+    diff: PolicyDiff,
+    baseline: object,
+    signing: ApprovalSigning | None,
 ) -> set[str]:
     """Return the changes approved by records added since the baseline.
 
@@ -319,12 +380,7 @@ def _approvals(
         diff.invalid_approvals.append("approvals must be a list")
         return approved
     for index, record in enumerate(records):
-        if (
-            not isinstance(record, dict)
-            or set(record) != {"change", "approver", "date", "record"}
-            or not all(isinstance(value, str) and value.strip() for value in record.values())
-            or not valid_date(record["date"])
-        ):
+        if _is_malformed_approval(record):
             diff.invalid_approvals.append(
                 f"approval {index} needs change, approver, YYYY-MM-DD date and record"
             )
@@ -332,8 +388,13 @@ def _approvals(
         if not URL.match(record["record"]) and not (base_dir / record["record"]).is_file():
             diff.invalid_approvals.append(f"approval {index} record {record['record']} not found")
             continue
-        if record not in previous:
-            approved.add(record["change"])
+        if record in previous:
+            continue
+        problem = None if signing is None else signing.problem(record, base_dir)
+        if problem is not None:
+            diff.invalid_approvals.append(f"approval {index} ({record['change']}) {problem}")
+            continue
+        approved.add(record["change"])
     return approved
 
 
@@ -355,7 +416,7 @@ def _require_decision_maps(policy: dict[str, Any]) -> None:
 
 def _diff_other_keys(diff: PolicyDiff, before: dict[str, Any], after: dict[str, Any]) -> None:
     """Treat any change to a top-level key this module does not classify as weakening."""
-    handled = {"version", "decisions", "sensitivity", "signing"} | IGNORED_KEYS
+    handled = {"version", "decisions", "sensitivity", "signing", "approvers"} | IGNORED_KEYS
     for key in sorted((set(before) | set(after)) - handled):
         if before and before.get(key) != after.get(key):
             diff.add(ChangeKind.WEAKENING, f"change policy {key}")
@@ -366,11 +427,13 @@ def diff_policies(
     after: object,
     base_dir: Path,
     companions: dict[str, tuple[object, object]] | None = None,
+    approvals_verifier: MessageVerifier | None = None,
 ) -> PolicyDiff:
     """Classify every change from ``before`` (an empty dict for a new policy) to ``after``.
 
     ``companions`` maps ``inputs``, ``plan`` or ``runner`` to that file's baseline and current
     content; a missing baseline is an empty dict, so a new file is all strengthening.
+    ``approvals_verifier`` checks approval signatures when either policy declares approvers.
     """
     if not isinstance(after, dict):
         raise GateError("the current policy must be a JSON object")
@@ -384,9 +447,13 @@ def diff_policies(
     _diff_decisions(diff, before, after)
     _diff_sensitivity(diff, before.get("sensitivity"), after.get("sensitivity"))
     _diff_signing(diff, before.get("signing"), after.get("signing"))
+    _diff_approvers(diff, before.get("approvers"), after.get("approvers"))
     _diff_other_keys(diff, before, after)
     _diff_companions(diff, companions or {})
-    approved = _approvals(after, base_dir, diff, before.get("approvals"))
+    baseline_signers, current_signers = approver_identities(before), approver_identities(after)
+    signers = current_signers if baseline_signers is None else baseline_signers
+    signing = None if signers is None else ApprovalSigning(signers, approvals_verifier)
+    approved = _approvals(after, base_dir, diff, before.get("approvals"), signing)
     diff.unapproved = [
         item.change
         for item in diff.changes
