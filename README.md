@@ -249,6 +249,13 @@ The test must already be linked to the active criterion by a supported marker. T
 
 Install the package and pinned pytest version in the protected verification environment. Create a trusted runner JSON file with `python` and `config` paths, `pytest_version`, and the approved SHA-256 values `python_digest` and `configuration_digest`. Pin the installed runner code with `toolchain_digest`, obtained from `python -I -m delivery_assurance.adapters.pytest_worker --fingerprint` in the approved environment. Add `harness_inputs` with checkout-relative files and directories that cover the test, fixtures, plugins, and helpers. Set `harness_digest` using `delivery_assurance.pytest_evidence.harness_digest(root, tuple(harness_inputs))` on the approved checkout. Keep outputs outside those inputs. The producer verifies the harness before and after execution. Runner paths are resolved from the runner JSON file.
 
+In the approved environment and checkout, `init` computes every digest and writes the runner JSON. It refuses to overwrite an existing file, and it prints the runner digest to pass to the gate as `--runner-digest`. Review the written file, then protect it with the rest of the harness.
+
+```sh
+delivery-assurance pytest-evidence init --root "$WORKSPACE" --output "$RUNNER_SPEC" \
+  --config pytest.ini --harness tests --python /approved/venv/bin/python
+```
+
 ```sh
 DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$(
   delivery-assurance pytest-evidence --root "$WORKSPACE" --runner "$RUNNER_SPEC" \

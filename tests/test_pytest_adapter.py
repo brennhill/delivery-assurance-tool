@@ -277,6 +277,53 @@ class PytestEvidenceTests(unittest.TestCase):
             self.assertEqual(main(command), 2)
             self.assertIn("artifact digest", stderr.getvalue())
 
+    def init_runner(self, *extra):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        command = [
+            "init",
+            "--root",
+            str(self.root),
+            "--output",
+            str(self.spec),
+            "--config",
+            str(self.config),
+            "--harness",
+            "tests",
+            *extra,
+        ]
+        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            status = main(command)
+        return status, stdout.getvalue().strip(), stderr.getvalue()
+
+    def test_init_writes_a_loadable_spec_that_produces_evidence(self):
+        self.test.write_text("import pytest\n" + MARKED + "    pass\n")
+        self.spec.unlink()
+        status, digest, stderr = self.init_runner()
+        self.assertEqual(status, 0, stderr)
+        self.assertEqual(digest, file_digest(self.spec))
+        written = json.loads(self.spec.read_text())
+        expected = {**self.specification, "harness_digest": harness_digest(self.root, ("tests",))}
+        self.assertEqual(written["python"], str(Path(sys.executable).absolute()))
+        self.assertEqual(
+            {k: v for k, v in written.items() if k != "python"},
+            {k: v for k, v in expected.items() if k != "python"},
+        )
+        directory = self.run_evaluation(approve=False)
+        self.assertEqual(json.loads((directory / f"{IDENT}.json").read_text())["outcome"], "pass")
+
+    def test_init_refuses_to_overwrite_and_reports_probe_failures(self):
+        status, _, stderr = self.init_runner()
+        self.assertEqual(status, 2)
+        self.assertIn("refusing to overwrite", stderr)
+        self.spec.unlink()
+        fake = self.root / "python"
+        fake.write_text("#!/bin/sh\nexit 3\n")
+        fake.chmod(0o700)
+        status, _, stderr = self.init_runner("--python", str(fake))
+        self.assertEqual(status, 2)
+        self.assertIn("exited 3", stderr)
+        self.assertFalse(self.spec.exists())
+
     def test_noncompleted_worker_results_stay_incomplete(self):
         self.test.write_text("import time\nimport pytest\n" + MARKED + "    time.sleep(20)\n")
         directory = self.run_evaluation(timeout=1)

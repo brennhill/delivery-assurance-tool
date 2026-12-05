@@ -1,16 +1,20 @@
 """Launch the protected pytest worker for one selected test node."""
 
 import os
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from delivery_assurance.adapters.process import (
     UNLIMITED,
     Deadline,
+    OutputTooLargeError,
     ProcessRequest,
     ProcessStatus,
+    read_bounded,
     run_process,
 )
+from delivery_assurance.core import GateError
 from delivery_assurance.pytest_evidence import EvidenceRun, PytestResult, Runner, observe_test
 
 WORKER_MODULE = "delivery_assurance.adapters.pytest_worker"
@@ -58,3 +62,40 @@ class PytestWorkerRunner:
                 "incomplete", f"pytest worker exited {outcome.exit_code}, inspect the runner log"
             )
         return observe_test(report, run.selection.test)
+
+
+PROBE_TIMEOUT_SECONDS = 120
+PROBE_OUTPUT_LIMIT_BYTES = 4096
+
+
+@dataclass(frozen=True)
+class InterpreterProbeCli:
+    """Ask the approved interpreter for its pytest version and worker toolchain digest."""
+
+    deadline: Deadline = field(default=UNLIMITED, compare=False)
+
+    def _output(self, python: Path, *args: str) -> str:
+        with tempfile.TemporaryDirectory(prefix="pytest-probe-") as directory:
+            log = Path(directory) / "out.log"
+            outcome = run_process(
+                ProcessRequest(
+                    (str(python), "-I", *args),
+                    Path(directory),
+                    log,
+                    PROBE_TIMEOUT_SECONDS,
+                    stderr_log=Path(directory) / "err.log",
+                ),
+                self.deadline,
+            )
+            if not outcome.succeeded:
+                raise GateError(outcome.describe(f"{python} {' '.join(args)}"))
+            try:
+                return read_bounded(log, PROBE_OUTPUT_LIMIT_BYTES).decode().strip()
+            except (OutputTooLargeError, UnicodeDecodeError) as error:
+                raise GateError(f"unexpected output from {python}: {error}") from error
+
+    def pytest_version(self, python: Path) -> str:
+        return self._output(python, "-c", "import pytest; print(pytest.__version__)")
+
+    def toolchain_digest(self, python: Path) -> str:
+        return self._output(python, "-m", WORKER_MODULE, "--fingerprint")

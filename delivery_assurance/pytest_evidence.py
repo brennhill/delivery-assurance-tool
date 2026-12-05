@@ -256,3 +256,57 @@ def produce(run: EvidenceRun, runner: Runner, run_test: TestRunner) -> Path:
     }
     publish_text(directory / f"{ident}.json", json.dumps(record, indent=2))
     return directory
+
+
+class InterpreterProbe(Protocol):
+    def pytest_version(self, python: Path) -> str:
+        """Return the pytest version installed for ``python``."""
+        ...
+
+    def toolchain_digest(self, python: Path) -> str:
+        """Return the worker's toolchain fingerprint computed inside ``python``."""
+        ...
+
+
+@dataclass(frozen=True)
+class RunnerInit:
+    root: Path
+    spec: Path
+    python: Path
+    config: Path
+    harness_inputs: tuple[str, ...]
+
+
+def _spec_path(path: Path, spec_dir: Path) -> str:
+    """Store a path relative to the spec when it lives below the spec's directory."""
+    absolute = path.absolute()
+    if absolute.is_relative_to(spec_dir):
+        return absolute.relative_to(spec_dir).as_posix()
+    return str(absolute)
+
+
+def initialize_runner(request: RunnerInit, probe: InterpreterProbe) -> str:
+    """Write a runner specification for the approved environment and return its digest.
+
+    Every digest is computed from the files as they are now, so run this only in the approved
+    environment and on the approved checkout, then review and protect the written file.
+    """
+    if request.spec.exists():
+        raise GateError(f"refusing to overwrite {request.spec}; remove it to regenerate")
+    if not request.harness_inputs:
+        raise GateError("declare at least one harness input")
+    spec_dir = request.spec.parent.absolute()
+    specification = {
+        "python": _spec_path(request.python, spec_dir),
+        "python_digest": file_digest(request.python),
+        "config": _spec_path(request.config, spec_dir),
+        "configuration_digest": file_digest(request.config),
+        "pytest_version": probe.pytest_version(request.python),
+        "toolchain_digest": _digest(probe.toolchain_digest(request.python), "toolchain_digest"),
+        "harness_inputs": list(request.harness_inputs),
+        "harness_digest": harness_digest(request.root, request.harness_inputs),
+    }
+    spec_dir.mkdir(parents=True, exist_ok=True)
+    publish_text(request.spec, json.dumps(specification, indent=2) + "\n")
+    Runner.load(request.spec)
+    return file_digest(request.spec)

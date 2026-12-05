@@ -5,14 +5,63 @@ import sys
 from pathlib import Path
 
 from delivery_assurance.adapters.process import Deadline
-from delivery_assurance.adapters.pytest_runner import PytestWorkerRunner
-from delivery_assurance.cli import add_limits, nonblank
+from delivery_assurance.adapters.pytest_runner import InterpreterProbeCli, PytestWorkerRunner
+from delivery_assurance.cli import add_limits, nonblank, positive_int
 from delivery_assurance.core import GateError
 from delivery_assurance.criteria import ConfigurationError, TestSelection, criteria_config
-from delivery_assurance.pytest_evidence import EvidenceRun, Runner, produce
+from delivery_assurance.pytest_evidence import (
+    EvidenceRun,
+    Runner,
+    RunnerInit,
+    initialize_runner,
+    produce,
+)
+
+
+def init_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="delivery-assurance pytest-evidence init",
+        description="Write a protected runner specification for the approved environment.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--root", type=Path, required=True, help="approved test harness checkout")
+    parser.add_argument("--output", type=Path, required=True, help="runner specification to write")
+    parser.add_argument("--config", type=Path, required=True, help="approved pytest configuration")
+    parser.add_argument(
+        "--harness",
+        action="append",
+        required=True,
+        help="checkout-relative test, fixture, plugin or helper path (repeatable)",
+    )
+    parser.add_argument(
+        "--python",
+        type=Path,
+        default=Path(sys.executable),
+        help="approved interpreter with pytest and Delivery Assurance (default: this one)",
+    )
+    parser.add_argument("--deadline", type=positive_int, help="seconds for both interpreter probes")
+    args = parser.parse_args(argv)
+    try:
+        digest = initialize_runner(
+            RunnerInit(
+                args.root.resolve(),
+                args.output,
+                args.python,
+                args.config.absolute(),
+                tuple(args.harness),
+            ),
+            InterpreterProbeCli(Deadline(args.deadline)),
+        )
+    except (GateError, OSError) as error:
+        print(f"delivery-assurance pytest-evidence init: {error}", file=sys.stderr)
+        return 2
+    print(digest)  # Pass this to the gate as --runner-digest after review.
+    return 0
 
 
 def main(argv: list[str]) -> int:
+    if argv[:1] == ["init"]:
+        return init_main(argv[1:])
     parser = argparse.ArgumentParser(
         prog="delivery-assurance pytest-evidence", description=__doc__, allow_abbrev=False
     )
