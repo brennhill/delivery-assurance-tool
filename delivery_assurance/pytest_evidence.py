@@ -118,6 +118,8 @@ class EvidenceRun:
     timeout_seconds: int
     provenance: Path | None
     criteria: Config | None = None
+    extra_env: tuple[tuple[str, str], ...] = ()
+    """Fixture environment settings, used to run a check under a declared fault."""
 
 
 def verify_harness(run: EvidenceRun, runner: Runner, test: Path, *, after: bool = False) -> None:

@@ -310,6 +310,8 @@ class SystemsRequest:
     repo: Path | None = None
     artifact_digest: str | None = None
     runner_digest: str | None = None
+    sensitivity_receipts: Path | None = None
+    """Parent of per-system sensitivity receipt directories."""
 
 
 @dataclass(frozen=True)
@@ -436,6 +438,9 @@ def verify_systems(
             log_dir=system_logs,
             artifact_digest=request.artifact_digest,
             runner_digest=request.runner_digest,
+            sensitivity_receipts=None
+            if request.sensitivity_receipts is None
+            else request.sensitivity_receipts / ident,
         )
         result = verify_gate(
             gate_request,

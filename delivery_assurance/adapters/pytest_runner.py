@@ -32,6 +32,7 @@ class PytestWorkerRunner:
         environment = {key: value for key, value in os.environ.items() if key not in _OVERRIDDEN}
         environment["PYTEST_DISABLE_PLUGIN_AUTOLOAD"] = "1"
         environment["DELIVERY_ASSURANCE_TEST_ARTIFACT"] = str(run.artifact)
+        environment.update(run.extra_env)
         command = (
             str(runner.python),
             "-I",

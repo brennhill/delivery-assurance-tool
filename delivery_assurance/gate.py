@@ -21,9 +21,11 @@ from delivery_assurance.core import (
 from delivery_assurance.policy import (
     EvaluationRequirement,
     has_system_assumptions,
+    load_sensitivity,
     required_evaluations,
     valid_verification,
 )
+from delivery_assurance.sensitivity import DETECTED, check_sensitivity
 from delivery_assurance.summary import (
     EvaluationRecord,
     decision_result,
@@ -72,6 +74,7 @@ class GateRequest:
     log_dir: Path
     artifact_digest: str | None = None
     runner_digest: str | None = None
+    sensitivity_receipts: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -218,6 +221,7 @@ def verify_gate(
             required = required_evaluations(request.policy, request.decision)
             if has_system_assumptions(required):
                 raise GateError("cross-system assumptions require a systems decision")
+        sensitivity = load_sensitivity(request.policy)
         try:
             request.log_dir.mkdir(parents=True, exist_ok=True)
             run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=request.log_dir.absolute()))
@@ -246,6 +250,21 @@ def verify_gate(
             diagnostics.append(Diagnostic(ident, status, message, log, evidence))
         elif len(results[ident]) == 1:
             evidence = cast("str", results[ident][0].get("evidence"))
+        faults = None
+        if ident in sensitivity:
+            faults = check_sensitivity(
+                ident,
+                requirement.fingerprint,
+                sensitivity[ident],
+                request.sensitivity_receipts,
+                request.policy.parent,
+            )
+            gaps = [problem for problem in faults.values() if problem != DETECTED]
+            if gaps and sensitivity[ident].required:
+                diagnostics.extend(
+                    Diagnostic(ident, INCOMPLETE, f"sensitivity: {gap}", log) for gap in gaps
+                )
+                status = status or INCOMPLETE
         records.append(
             EvaluationRecord(
                 ident,
@@ -255,6 +274,7 @@ def verify_gate(
                 message,
                 requirement.property_ref,
                 requirement.verification,
+                faults,
             )
         )
     result = GateResult(diagnostics, run_dir, tuple(records))

@@ -141,13 +141,18 @@ def _diff_decisions(diff: PolicyDiff, before: dict[str, Any], after: dict[str, A
                 _diff_obligation(diff, where, prior, current)
 
 
+def _level(entry: Any) -> str | None:
+    """Return the effective level: required when omitted, None without an entry."""
+    return entry.get("level", "required") if isinstance(entry, dict) and entry else None
+
+
 def _diff_sensitivity(diff: PolicyDiff, before: Any, after: Any) -> None:
     old = before if isinstance(before, dict) else {}
     new = after if isinstance(after, dict) else {}
     for ident in sorted(set(old) | set(new)):
         prior, current = old.get(ident) or {}, new.get(ident) or {}
-        rank_before = SENSITIVITY_RANK.get(prior.get("level"), -1)
-        rank_after = SENSITIVITY_RANK.get(current.get("level"), -1)
+        rank_before = SENSITIVITY_RANK.get(_level(prior), -1)
+        rank_after = SENSITIVITY_RANK.get(_level(current), -1)
         if rank_after < rank_before:
             diff.add(ChangeKind.WEAKENING, f"lower sensitivity {ident}")
         elif rank_after > rank_before:

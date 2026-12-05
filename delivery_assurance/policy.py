@@ -139,3 +139,91 @@ def render_policy(value: object, indent: int = 0) -> str:
         return json.dumps(value, allow_nan=False)
     padding = " " * (indent + 2)
     return opening + "\n" + padding + (",\n" + padding).join(rows) + "\n" + " " * indent + closing
+
+
+SENSITIVITY_LEVELS = ("required", "advisory")
+
+
+@dataclass(frozen=True)
+class Fault:
+    """A change that the evaluation's check must detect: a source patch or a fixture setting."""
+
+    id: str
+    patch: str | None = None
+    env: tuple[tuple[str, str], ...] = ()
+
+    def definition(self) -> dict[str, object]:
+        if self.patch is not None:
+            return {"id": self.id, "patch": self.patch}
+        return {"id": self.id, "fixture": {"env": dict(self.env)}}
+
+
+@dataclass(frozen=True)
+class Sensitivity:
+    level: str
+    faults: tuple[Fault, ...]
+
+    @property
+    def required(self) -> bool:
+        return self.level == "required"
+
+
+def _fault(ident: str, entry: object) -> Fault:
+    if not isinstance(entry, dict) or not matches(STABLE_ID, entry.get("id")):
+        raise GateError(f"sensitivity faults for {ident!r} need a stable id")
+    fault_id = str(entry["id"])
+    if entry.keys() == {"id", "patch"} and isinstance(entry["patch"], str) and entry["patch"]:
+        return Fault(fault_id, patch=entry["patch"])
+    fixture = entry.get("fixture")
+    if (
+        entry.keys() == {"id", "fixture"}
+        and isinstance(fixture, dict)
+        and fixture.keys() == {"env"}
+        and isinstance(fixture["env"], dict)
+        and fixture["env"]
+        and all(isinstance(k, str) and k and isinstance(v, str) for k, v in fixture["env"].items())
+    ):
+        return Fault(fault_id, env=tuple(sorted(fixture["env"].items())))
+    raise GateError(
+        f"sensitivity fault {ident}/{fault_id} needs a patch path or a fixture env mapping"
+    )
+
+
+def load_sensitivity(path: Path) -> dict[str, Sensitivity]:
+    """Read the policy's top-level ``sensitivity`` map; evaluations without an entry have none."""
+    policy = read_json(path, "policy")
+    entries = policy.get("sensitivity", {}) if isinstance(policy, dict) else None
+    if not isinstance(entries, dict):
+        raise GateError("policy sensitivity must map evaluation IDs to levels and faults")
+    sensitivity = {}
+    for ident, entry in entries.items():
+        if (
+            not matches(STABLE_ID, ident)
+            or not isinstance(entry, dict)
+            or entry.keys() - {"level"} != {"faults"}
+            or entry.get("level", "required") not in SENSITIVITY_LEVELS
+            or not isinstance(entry["faults"], list)
+            or not entry["faults"]
+        ):
+            raise GateError(
+                f"sensitivity for {ident!r} needs a fault list and level required or advisory"
+            )
+        faults = tuple(_fault(ident, fault) for fault in entry["faults"])
+        if len({fault.id for fault in faults}) != len(faults):
+            raise GateError(f"sensitivity faults for {ident!r} need distinct ids")
+        sensitivity[ident] = Sensitivity(entry.get("level", "required"), faults)
+    return sensitivity
+
+
+def fault_digest(fault: Fault, policy_dir: Path) -> str:
+    """Digest a fault's definition and, for a patch, the patch file's bytes."""
+    payload: dict[str, object] = {"fault": fault.definition()}
+    if fault.patch is not None:
+        try:
+            payload["patch_sha256"] = hashlib.sha256(
+                (policy_dir / fault.patch).read_bytes()
+            ).hexdigest()
+        except OSError:
+            raise GateError(f"could not read fault patch {fault.patch!r}") from None
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()

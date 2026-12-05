@@ -146,6 +146,35 @@ delivery-assurance fingerprints --policy policy.json --inputs policy.inputs.json
 
 The check exits 1 when a policy digest disagrees with its declared inputs or a declaration matches no required evaluation. It exits 2 for an invalid manifest or input. Evaluations without declared inputs are listed as notes. Run the check in CI so an input edit cannot merge without a policy update through your protected review. A trusted validator recomputes the same digest from the observed inputs with `delivery_assurance.inputs.input_digest(root, paths)`.
 
+### Prove that a required check can fail
+
+A test that cannot fail proves nothing. A policy can declare faults that each required check must catch. A fault is either a patch applied to a disposable copy of the approved checkout, or a fixture environment setting:
+
+```json
+"sensitivity": {
+  "CRITEVAL-IMPORTER_SC1": {
+    "level": "required",
+    "faults": [
+      {"id": "drop-rollback", "patch": "faults/drop-rollback.patch"},
+      {"id": "clock-skew", "fixture": {"env": {"APP_CLOCK_SKEW": "30"}}}
+    ]
+  }
+}
+```
+
+The level defaults to `required`. Patch paths are relative to the policy. Produce receipts with the protected runner:
+
+```sh
+delivery-assurance pytest-evidence sensitivity --root "$APPROVED_CHECKOUT" \
+  --runner assurance/runner.json --policy assurance/policy.json --decision merge \
+  --evaluation CRITEVAL-IMPORTER_SC1 --test 'tests/test_importer.py::test_importer' \
+  --artifact dist/app.whl --output "$PROTECTED/sensitivity"
+```
+
+Only a completed assertion failure counts as detection. A pass is recorded as undetected. A patch that no longer applies, a patch that touches the approved harness, or a run that does not complete is recorded as incomplete. Each receipt is keyed on the evaluation's policy fingerprint and a digest of the fault, including the patch bytes. The run is reused until the check, its declared inputs, or the fault changes, so it does not need to repeat on every merge.
+
+Pass `--sensitivity-receipts "$PROTECTED/sensitivity"` to the gate. For `systems`, pass a directory with one subdirectory per system. A missing, stale, tampered, or undetected receipt for a `required` evaluation makes the decision incomplete (exit 2). An `advisory` gap appears only in the reviewer summary. Lowering a level or removing a fault is a weakening change for `policy-diff`.
+
 ### Review weakening policy changes
 
 Removing a required evaluation makes the gate easier to pass, and so does loosening its scope. `policy-diff` classifies every change against a baseline:

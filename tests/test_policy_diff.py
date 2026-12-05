@@ -140,6 +140,15 @@ class ClassificationTests(unittest.TestCase):
             "sensitivity": {"E": {"level": "required", "faults": [{**fault, "patch": "x"}]}},
         }
         self.assertIn((ChangeKind.WEAKENING, "change faults E"), self.changes(before, edited)[0])
+        implicit = {**before, "sensitivity": {"E": {"faults": [fault]}}}
+        self.assertEqual(self.changes(before, implicit)[0], set())
+        self.assertEqual(
+            self.changes(implicit, after)[0],
+            {
+                (ChangeKind.WEAKENING, "lower sensitivity E"),
+                (ChangeKind.WEAKENING, "remove fault E/f1"),
+            },
+        )
 
     def test_new_policy_is_all_strengthening(self):
         changes, unapproved = self.changes({}, {"version": 1, "decisions": {"merge": {"E": A}}})

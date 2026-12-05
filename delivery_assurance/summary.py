@@ -23,6 +23,8 @@ class EvaluationRecord:
     message: str = ""
     property: str | None = None
     verification: object = None
+    sensitivity: dict[str, str] | None = None
+    """Each declared fault's status: ``detected`` or why its receipt does not count."""
 
 
 def decision_result(status: int) -> str:
@@ -34,13 +36,23 @@ def _cell(value: object) -> str:
     return text.replace("|", "\\|").replace("\n", " ")
 
 
-def _evaluation_table(evaluations: list[dict[str, object]]) -> list[str]:
+def _note(item: dict[str, Any]) -> str:
+    note = str(item.get("message") or item.get("property") or "")
+    faults = item.get("sensitivity")
+    if faults:
+        detected = sum(status == "detected" for status in faults.values())
+        note = f"{note}; " if note else ""
+        note += f"faults detected {detected}/{len(faults)}"
+    return note
+
+
+def _evaluation_table(evaluations: list[dict[str, Any]]) -> list[str]:
     if not evaluations:
         return ["No required evaluation was checked."]
     rows = ["| Evaluation | Result | Evidence | Note |", "| --- | --- | --- | --- |"]
     rows.extend(
         f"| {_cell(item['id'])} | {_cell(item['result'])} | {_cell(item['evidence'])} "
-        f"| {_cell(item['message'] or item.get('property') or '')} |"
+        f"| {_cell(_note(item))} |"
         for item in evaluations
     )
     return rows

@@ -4,11 +4,13 @@ import argparse
 import sys
 from pathlib import Path
 
+from delivery_assurance.adapters.fault_workspace import GitPatchWorkspace
 from delivery_assurance.adapters.process import Deadline
 from delivery_assurance.adapters.pytest_runner import InterpreterProbeCli, PytestWorkerRunner
 from delivery_assurance.cli import add_limits, nonblank, positive_int
 from delivery_assurance.core import GateError
 from delivery_assurance.criteria import ConfigurationError, TestSelection, criteria_config
+from delivery_assurance.fault_runs import SensitivityRun, produce_receipts
 from delivery_assurance.pytest_evidence import (
     EvidenceRun,
     Runner,
@@ -59,9 +61,51 @@ def init_main(argv: list[str]) -> int:
     return 0
 
 
+def sensitivity_main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="delivery-assurance pytest-evidence sensitivity",
+        description="Run a required test under each declared fault and write receipts.",
+        allow_abbrev=False,
+    )
+    parser.add_argument("--root", type=Path, required=True, help="approved checkout to copy")
+    parser.add_argument("--runner", type=Path, required=True, help="protected runner specification")
+    parser.add_argument("--policy", type=Path, required=True, help="trusted policy with faults")
+    parser.add_argument("--decision", type=nonblank, required=True)
+    parser.add_argument("--evaluation", type=nonblank, required=True, help="evaluation ID")
+    parser.add_argument("--test", required=True, help="exact pytest node ID")
+    parser.add_argument("--artifact", type=Path, required=True, help="release artifact file")
+    parser.add_argument("--output", type=Path, required=True, help="protected receipt directory")
+    add_limits(parser, "pytest run")
+    args = parser.parse_args(argv)
+    deadline = Deadline(args.deadline)
+    try:
+        directory = produce_receipts(
+            SensitivityRun(
+                args.root.resolve(),
+                args.policy.absolute(),
+                args.decision,
+                args.evaluation,
+                args.test,
+                args.artifact.resolve(),
+                args.output.resolve(),
+                args.timeout,
+            ),
+            Runner.load(args.runner),
+            GitPatchWorkspace(deadline),
+            PytestWorkerRunner(deadline),
+        )
+    except (GateError, OSError) as error:
+        print(f"delivery-assurance pytest-evidence sensitivity: {error}", file=sys.stderr)
+        return 2
+    print(directory)  # Pass the parent directory to the gate as --sensitivity-receipts.
+    return 0
+
+
 def main(argv: list[str]) -> int:
     if argv[:1] == ["init"]:
         return init_main(argv[1:])
+    if argv[:1] == ["sensitivity"]:
+        return sensitivity_main(argv[1:])
     parser = argparse.ArgumentParser(
         prog="delivery-assurance pytest-evidence", description=__doc__, allow_abbrev=False
     )

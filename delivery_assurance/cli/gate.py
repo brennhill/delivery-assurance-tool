@@ -36,6 +36,11 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--artifact-digest", type=sha256_digest, help="expected release artifact")
     parser.add_argument("--runner-digest", type=sha256_digest, help="expected runner spec digest")
     parser.add_argument(
+        "--sensitivity-receipts",
+        type=Path,
+        help="protected sensitivity receipt directory",
+    )
+    parser.add_argument(
         "--environment",
         required=True,
         type=nonblank,
@@ -64,6 +69,7 @@ def main(argv: list[str]) -> int:
             log_dir=args.log_dir,
             artifact_digest=args.artifact_digest,
             runner_digest=args.runner_digest,
+            sensitivity_receipts=args.sensitivity_receipts,
         ),
         TruDagScorer(executable, args.timeout, Deadline(args.deadline)),
     )
