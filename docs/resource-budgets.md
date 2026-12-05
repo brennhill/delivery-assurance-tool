@@ -47,3 +47,5 @@ Measured on 2026-12-05 with Python 3.11.15, TruDAG 2026.1.28.post1, and Git on m
 | | 0.4.0 | 0.105 s | 0.103 s | 24.8 MiB | 0 | 0 |
 
 In 0.4.0 the systems logs grew slightly because Git output now goes to the run directory instead of memory. Rerun the script on your supported runner, record the result here, and adjust the budgets to that capacity.
+
+Last checked at: 2026-12-05T21:52:18Z

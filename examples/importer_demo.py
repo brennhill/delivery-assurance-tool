@@ -10,9 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from delivery_assurance.adapters.pytest_worker import toolchain_digest
-from delivery_assurance.inputs import file_digest
-from delivery_assurance.pytest_evidence import EVIDENCE_DIR, harness_digest
+from delivery_assurance.evidence.test_run.gateways.pytest_worker import toolchain_digest
+from delivery_assurance.evidence.test_run.test_run_service import EVIDENCE_DIR, harness_digest
+from delivery_assurance.platform.digests import file_digest
 from examples.demo import run
 
 ROOT = Path(__file__).resolve().parents[1]

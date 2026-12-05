@@ -15,13 +15,13 @@ license-files = ["LICENSE"]
 sigstore = ["sigstore>=4.6.0"]
 
 [project.scripts]
-delivery-assurance = "delivery_assurance.cli:main"
+delivery-assurance = "delivery_assurance.main:main"
 
 [project.entry-points."trustable.validator.plugins"]
-delivery_assurance = "delivery_assurance.tsf"
+delivery_assurance = "delivery_assurance.evidence.test_run.test_run_validator"
 
-[tool.setuptools]
-packages = ["delivery_assurance", "delivery_assurance.adapters", "delivery_assurance.cli"]
+[tool.setuptools.packages.find]
+include = ["delivery_assurance*"]
 
 [dependency-groups]
 dev = [
@@ -53,15 +53,19 @@ ignore = [
 ]
 
 [tool.ruff.lint.per-file-ignores]
-"tests/*.py" = ["ANN", "INP001", "PT", "S101", "S603", "S607"]
+"tests/**/*.py" = ["ANN", "INP001", "PT", "S101", "S603", "S607"]
 "examples/**/*.py" = ["INP001", "S603"]
 # Development scripts run fixed local tools on fixtures they create.
 "scripts/*.py" = ["INP001", "T201", "S603"]
 # CLI handlers own terminal output. Strict JSON readers return dynamic data.
-"delivery_assurance/cli/*.py" = ["T201"]
-"delivery_assurance/core.py" = ["ANN401"]
-"delivery_assurance/policy_diff.py" = ["ANN401"]
-"delivery_assurance/adapters/pytest_worker.py" = ["T201"]
+"delivery_assurance/**/*_cli.py" = ["T201"]
+"delivery_assurance/main.py" = ["T201"]
+# A context's commands() imports each command module only when it runs, to keep startup fast.
+"delivery_assurance/*/__init__.py" = ["PLC0415"]
+"delivery_assurance/platform/arguments.py" = ["T201"]
+"delivery_assurance/platform/documents.py" = ["ANN401"]
+"delivery_assurance/gating/policy_change/policy_change_service.py" = ["ANN401"]
+"delivery_assurance/evidence/test_run/gateways/pytest_worker.py" = ["T201"]
 
 [tool.mypy]
 python_version = "3.11"

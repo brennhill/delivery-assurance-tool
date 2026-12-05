@@ -2,9 +2,9 @@
 
 ## Folder structure
 
-- Organize production code by feature inside a single importable package as it grows. Use `cli.py` for argument parsing and command dispatch, feature modules for decisions and workflows, and `adapters/` for external tools, subprocess execution, and report readers. Create a subpackage when a feature needs multiple collaborating modules. Apply this layout to new or substantially reorganized code and preserve the installed CLI entry point during moves.
-- Keep `tests/` organized by feature, `tests/fixtures/` for reusable static inputs, and `examples/` for runnable workflows. Keep build artifacts, captured logs, and generated evidence out of source directories.
-- Keep dependencies directed from the CLI to feature code. Let feature code define the interfaces it needs and let adapters implement them. Construct concrete adapters at the entry point. Keep test helpers in tests and example setup in examples.
+- Lay out code by context and feature: `delivery_assurance/<context>/<feature>/<feature>_<layer>.py`, layers `domain` (pure, no I/O), `service`, `cli` and `validator`, and private `gateways/` for Git, pytest, TruDAG and Sigstore. `platform/` is plumbing with no domain.
+- A feature reaches another feature only through its `<feature>_service` or `<feature>_domain`; a gateway is constructed by its own feature's service (for example `sigstore_verifier()`). Each context's `__init__.py` holds only `commands()`, which imports a `<feature>_cli` module when its command runs. Public names are unique across the package (`gate_cli_main`, not `main`); no barrels.
+- Keep `tests/<context>/<feature>/` mirroring the source, a fixtures folder under tests for reusable static inputs, and `examples/` for runnable workflows. Keep build artifacts, captured logs, and generated evidence out of source directories.
 
 ## Structure and ownership
 
@@ -23,8 +23,8 @@
 
 ## Naming and formatting
 
-- Follow PEP 8 conventions. Use `snake_case` for functions, methods, variables, and modules, `CapWords` for classes, and `UPPER_CASE` for constants. Prefix private module functions and attributes with an underscore.
-- Use verb phrases for operations such as `load_policy` and `verify_evidence`, and nouns for values such as `candidate_digest`. Name booleans as predicates, such as `is_complete` or `has_counterexample`.
+- Follow PEP 8 conventions. Use snake_case for functions, methods, variables, and modules, `CapWords` for classes, and `UPPER_CASE` for constants. Prefix private module functions and attributes with an underscore.
+- Use verb phrases for operations such as load_policy and verify_evidence, and nouns for values such as candidate_digest. Name booleans as predicates, such as is_complete or has_counterexample.
 - Use the vocabulary of the domain consistently. Make distinctions visible in names, especially expected versus observed values, identifiers versus paths, and candidates versus artifacts. Include units when they matter, as in `timeout_seconds`.
 - Use four spaces for indentation. Group standard-library, third-party, and local imports separately. Wrap long expressions at natural boundaries. Write comments for rationale or invariants and docstrings for public contracts whose behavior needs explanation.
 
@@ -50,3 +50,5 @@
 - Test behavior at the owning boundary using the smallest fixture that demonstrates it. Cover invalid inputs and failure paths when callers depend on those outcomes.
 - Keep unit tests deterministic and independent of installed external tools. Use integration tests for subprocess and tool contracts, and exercise the CLI when changing flags, diagnostics, or exit statuses.
 - Run the Ruff lint and format checks, strict mypy, and branch coverage commands in the README. Check whether applicable integration tests ran. Keep lint exceptions specific and explain why they apply.
+
+Last checked at: 2026-12-05T21:52:11Z

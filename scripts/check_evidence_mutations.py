@@ -16,25 +16,27 @@ class Mutation:
 
 
 MUTATIONS = (
-    Mutation("delivery_assurance/gate.py", "if mismatch:", "if False and mismatch:"),
     Mutation(
-        "delivery_assurance/gate.py",
+        "delivery_assurance/gating/gate/gate_service.py", "if mismatch:", "if False and mismatch:"
+    ),
+    Mutation(
+        "delivery_assurance/gating/gate/gate_service.py",
         'if "runner_digest" in result and "runner_digest" not in scope:',
         "if False:",
     ),
     Mutation(
-        "delivery_assurance/inputs.py",
+        "delivery_assurance/platform/digests.py",
         "file_digest(path)]",
         '"ignored"]',
     ),
     Mutation(
-        "delivery_assurance/adapters/pytest_worker.py",
+        "delivery_assurance/evidence/test_run/gateways/pytest_worker.py",
         'value = hashlib.file_digest(stream, "sha256").hexdigest()',
         "value = 'ignored'",
     ),
     *(
         Mutation(
-            "delivery_assurance/gate.py",
+            "delivery_assurance/gating/gate/gate_service.py",
             "if result.get(field) != expected",
             f"if field != {field!r} and result.get(field) != expected",
         )
@@ -72,7 +74,8 @@ def main() -> int:
             ROOT / PACKAGE, root / PACKAGE, ignore=shutil.ignore_patterns("__pycache__")
         )
         shutil.copyfile(
-            ROOT / "tests" / "test_evidence_properties.py", root / "test_evidence_properties.py"
+            ROOT / "tests" / "evidence" / "test_run" / "test_evidence_properties.py",
+            root / "test_evidence_properties.py",
         )
         baseline = run_properties(root)
         if baseline.returncode:

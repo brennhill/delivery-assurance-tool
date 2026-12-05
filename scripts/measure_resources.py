@@ -2,7 +2,7 @@
 
 Run from a source tree: python scripts/measure_resources.py --source . --trudag "$(which trudag)"
 Pass another source tree (for example an exported earlier commit) to compare layouts. The CLI is
-invoked as ``from delivery_assurance import main`` with the source tree on ``PYTHONPATH``.
+invoked as ``from delivery_assurance.main import main`` with the source tree on ``PYTHONPATH``.
 """
 
 import argparse
@@ -149,7 +149,7 @@ def main() -> int:  # noqa: PLR0915
         cli = [
             sys.executable,
             "-c",
-            "import sys; from delivery_assurance import main; sys.exit(main())",
+            "import sys; from delivery_assurance.main import main; sys.exit(main())",
         ]
 
         gate_ws = work / "gate"

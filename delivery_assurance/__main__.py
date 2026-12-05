@@ -1,5 +1,3 @@
-import sys
+from delivery_assurance.main import main
 
-from delivery_assurance.cli import main
-
-sys.exit(main())
+raise SystemExit(main())

@@ -24,3 +24,5 @@ For an importer that writes two related records, trace the public import entry p
 | Evidence from a different candidate or evaluation revision | Exit 2 with an incomplete or stale-evidence diagnosis. |
 
 Keep each run's raw log and evidence. If a controlled run produces a different result, explain why and leave the case incomplete until the check demonstrates the intended behavior.
+
+Last checked at: 2026-12-05T21:52:18Z

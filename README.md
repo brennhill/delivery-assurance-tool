@@ -33,7 +33,7 @@ This walkthrough follows one guarantee from a requirement to a blocking CI job. 
 
 1. **Install** the tool and `trudag` as described in [Install](#install). Run `python3 examples/demo.py "$(mktemp -d)/pass"` from a source checkout and confirm that it exits 0 with no output.
 
-2. **Write the guarantee as a success criterion** in a requirement document, for example `docs/goals/importer.md`:
+2. **Write the guarantee as a success criterion** in a requirement document in your repository, for example docs/goals/importer.md:
 
    ```markdown
    ## Success criteria
@@ -71,7 +71,7 @@ This walkthrough follows one guarantee from a requirement to a blocking CI job. 
      --config pytest.ini --harness tests/test_importer.py)"
    ```
 
-   Add a `--harness` for each `conftest.py`, fixture file and helper the test uses. The producer refuses a test whose `conftest.py` is not approved.
+   Add a `--harness` for each conftest.py, fixture file and helper the test uses. The producer refuses a test whose conftest.py is not approved.
 
    The runner file records absolute interpreter and configuration paths. Create it in the environment where CI runs the producer.
 
@@ -177,7 +177,7 @@ delivery-assurance \
   --log-dir /trusted/artifacts/delivery-assurance
 ```
 
-The gate runs `trudag manage lint --fail-on-error` followed by `trudag score --validate --dump PATH` in the TSF checkout. Set `--timeout` to change the 300-second limit per command, and `--deadline` to bound the whole run across every subprocess. A run that reaches either limit stops the tool's process group and is incomplete. Each run gets a fresh log directory containing the full merged stdout and stderr for each attempted command, the score dump, any validator results, and a reviewer summary. `summary.md` and `summary.json` list every required evaluation, including passes, with its result, evidence pointer, fingerprint, and (for version 2) its property and verification scope. They give an approver the evidence a decision rested on. A systems run also writes a top-level summary with the selection reason, each system's results, and any coverage gaps. The gate reports only actionable failures to stderr, sorted by stable evaluation ID. Decision-wide failures use `@gate`. Where available, diagnostics include evidence and log locations.
+The gate runs `trudag manage lint --fail-on-error` followed by `trudag score --validate --dump PATH` in the TSF checkout. Set `--timeout` to change the 300-second limit per command, and `--deadline` to bound the whole run across every subprocess. A run that reaches either limit stops the tool's process group and is incomplete. Each run gets a fresh log directory containing the full merged stdout and stderr for each attempted command, the score dump, any validator results, and a reviewer summary. summary.md and summary.json list every required evaluation, including passes, with its result, evidence pointer, fingerprint, and (for version 2) its property and verification scope. They give an approver the evidence a decision rested on. A systems run also writes a top-level summary with the selection reason, each system's results, and any coverage gaps. The gate reports only actionable failures to stderr, sorted by stable evaluation ID. Decision-wide failures use `@gate`. Where available, diagnostics include evidence and log locations.
 
 ## Verify an application or selected systems
 
@@ -205,7 +205,7 @@ In the example, a Billing change runs Billing and Checkout and skips the Media w
 
 `--system` selects the named contexts and includes producers required by cross-system assumptions. Affected mode adds transitively downstream contexts before running the selected graphs. A partial pass provides evidence for the selected systems. Use `--all` when the decision requires a fresh application-wide check. Each invocation uses one expected candidate and environment for its selected systems. Use separate CI invocations when evidence is scoped to different environments. Selection and full tool logs are saved under `--log-dir`. On the terminal only failures appear, sorted by system and evaluation ID, with the same exit codes as the single-graph command. A verified contradiction takes precedence over incomplete evidence across selected systems. The cost of scoring depends on the selected graphs. Unselected graphs launch no `trudag` commands.
 
-Affected mode also writes `coverage.json` to the run directory. It records changed paths that no system owns and, for systems whose plan entry names an inputs manifest (`"inputs": "graphs/billing/inputs.json"`), changed paths outside the declared inputs of every evaluation that the system's decision requires. Systems without a manifest are listed as `unassessed`. By default the report leaves the decision and the silent terminal output unchanged. Set `"require_coverage": true` at the top level of the trusted plan to make each gap an incomplete finding. The [inputs manifest](#derive-fingerprints-from-declared-inputs) is the same file that keeps fingerprints current.
+Affected mode also writes coverage.json to the run directory. It records changed paths that no system owns and, for systems whose plan entry names an inputs manifest (`"inputs": "graphs/billing/inputs.json"`), changed paths outside the declared inputs of every evaluation that the system's decision requires. Systems without a manifest are listed as `unassessed`. By default the report leaves the decision and the silent terminal output unchanged. Set `"require_coverage": true` at the top level of the trusted plan to make each gap an incomplete finding. The [inputs manifest](#derive-fingerprints-from-declared-inputs) is the same file that keeps fingerprints current.
 
 A consumer can declare an assumption such as `system:billing/charge-atomicity@1` in its version 2 policy. The producer must be a declared dependency and its selected policy must require an evaluation whose `property` is exactly `charge-atomicity@1`. The systems gate verifies the producer and its required assumptions for the same candidate and environment, even when only the consumer was selected. A producer change uses the usual downstream selection. Use the systems gate for policies with cross-system assumptions.
 
@@ -234,7 +234,7 @@ An optional `verification` object requires the validator to report the same evid
 
 A bounded-model pass means the validator completed exploration within those bounds. A proof pass means all named obligations were discharged under the declared assumptions. A verified counterexample is a contradiction. Timeouts, unknown results, and undischarged obligations are incomplete. An exhaustive [lease model example](examples/lease_model.py) tests the bounded-model path and produces a counterexample when the model allows expired workers to commit.
 
-Use `delivery_assurance.obligation_fingerprint(evaluation_id, observed_definition)` in a trusted validator to produce the result fingerprint once it has verified the observed definition. The fingerprint covers the whole obligation and its evaluation ID. Editing any field makes a result for the previous definition stale. Candidate and environment are still checked separately. Criteria generation can write TSF files for either version. Its optional `--policy` refresh supports version 1 policies.
+Use `delivery_assurance.gating.policy.policy_domain.obligation_fingerprint(evaluation_id, observed_definition)` in a trusted validator to produce the result fingerprint once it has verified the observed definition. The fingerprint covers the whole obligation and its evaluation ID. Editing any field makes a result for the previous definition stale. Candidate and environment are still checked separately. Criteria generation can write TSF files for either version. Its optional `--policy` refresh supports version 1 policies.
 
 ### Derive fingerprints from declared inputs
 
@@ -258,7 +258,7 @@ delivery-assurance fingerprints --policy policy.json --inputs policy.inputs.json
 delivery-assurance fingerprints --policy policy.json --inputs policy.inputs.json --write  # refresh
 ```
 
-The check exits 1 when a policy digest disagrees with its declared inputs or a declaration matches no required evaluation. It exits 2 for an invalid manifest or input. Evaluations without declared inputs are listed as notes. Run the check in CI so an input edit cannot merge without a policy update through your protected review. A trusted validator recomputes the same digest from the observed inputs with `delivery_assurance.inputs.input_digest(root, paths)`.
+The check exits 1 when a policy digest disagrees with its declared inputs or a declaration matches no required evaluation. It exits 2 for an invalid manifest or input. Evaluations without declared inputs are listed as notes. Run the check in CI so an input edit cannot merge without a policy update through your protected review. A trusted validator recomputes the same digest from the observed inputs with `delivery_assurance.platform.digests.input_digest(root, paths)`.
 
 ### Prove that a required check can fail
 
@@ -441,17 +441,18 @@ pytest --junitxml=reports/junit.xml
 delivery-assurance criteria --root . --test-results reports/junit.xml
 ```
 
-Exit 0 means clean, 1 means findings (printed to stderr), 2 means invalid configuration. The lock file (`criteria.lock.json` by default) records a digest of each criterion's text and the start day of each pending criterion; commit it with the documents. `--no-lock` turns renumbering detection off.
+Exit 0 means clean, 1 means findings (printed to stderr), 2 means invalid configuration. The lock file (criteria.lock.json by default) records a digest of each criterion's text and the start day of each pending criterion; commit it with the documents. `--no-lock` turns renumbering detection off.
 
 Configure paths with flags or a JSON file passed as `--config`, with the keys `docs`, `exclude`, `tests` (glob lists), `section`, `id_pattern` (a regex with a named group `id` and an optional group `slug`), `lock`, `evidence` and `pending_max_days`. In commit hooks, pass `--changed <paths>`: the command exits 0 at once unless a document, test or the lock changed, and otherwise scans everything.
 
 ```sh
-delivery-assurance criteria --root . --config criteria.json --changed $(git diff --name-only --cached)
+CHANGED=$(git diff --name-only --cached)
+delivery-assurance criteria --root . --config criteria.json --changed $CHANGED
 ```
 
 ### Emit TSF claims from criteria
 
-`--emit-tsf DIR` writes one claim (`CRIT-<ID>.md`) and one leaf evaluation (`CRITEVAL-<ID>.md`) per active criterion into a TSF workspace. The evaluation lists the linked tests as evidence (`type: criterion_evidence`) and references their files. Its configuration carries a fingerprint over the criterion text and the linked test files; `delivery_assurance.criteria.criterion_fingerprint` computes the same value for your trusted validator. With `--policy FILE [--decision merge]` the command also replaces the generated `CRITEVAL-*` entries of that decision with the current fingerprints, so editing a criterion or its tests makes old evidence stale at the gate.
+`--emit-tsf DIR` writes one claim (`CRIT-<ID>.md`) and one leaf evaluation (`CRITEVAL-<ID>.md`) per active criterion into a TSF workspace. The evaluation lists the linked tests as evidence (`type: criterion_evidence`) and references their files. Its configuration carries a fingerprint over the criterion text and the linked test files; `delivery_assurance.traceability.criterion.criterion_service.criterion_fingerprint` computes the same value for your trusted validator. With `--policy FILE [--decision merge]` the command also replaces the generated `CRITEVAL-*` entries of that decision with the current fingerprints, so editing a criterion or its tests makes old evidence stale at the gate.
 
 A criterion proved by checks gets an evaluation of type `criterion_evidence` that lists each check with its recorded-result path. Record each run where the check executes:
 
@@ -460,7 +461,7 @@ make check > check.log 2>&1; status=$?
 delivery-assurance criteria --record-check make-check --candidate "$(git rev-parse HEAD)" --exit-code $status --log check.log
 ```
 
-The record holds the check's declaration, the candidate, the exit code and the log's fingerprint. `delivery_assurance.criteria.check_result(root, results, check, candidate)` gives your trusted validator `pass`, `fail` or `incomplete`. An absent record, another candidate, a changed declaration or a log that no longer matches its fingerprint is `incomplete`, so stale evidence never passes. Decided and pending criteria get no evaluation.
+The record holds the check's declaration, the candidate, the exit code and the log's fingerprint. `delivery_assurance.traceability.criterion.criterion_service.check_result(root, results, check, candidate)` gives your trusted validator `pass`, `fail` or `incomplete`. An absent record, another candidate, a changed declaration or a log that no longer matches its fingerprint is `incomplete`, so stale evidence never passes. Decided and pending criteria get no evaluation.
 
 Generated files carry `generated-by: delivery-assurance criteria` in their front matter. Only those files are rewritten or removed; a hand-written claim with the same name stops the run with exit 2. The command prints the `trudag manage add-item`, `create-link` and `remove-item` commands for new and retired items; run them in the workspace to update the graph.
 
@@ -477,7 +478,7 @@ The test must already be linked to the active criterion by a supported marker. T
 
 ### Run and validate a pytest evaluation
 
-Install the package and pinned pytest version in the protected verification environment. Create a trusted runner JSON file with `python` and `config` paths, `pytest_version`, and the approved SHA-256 values `python_digest` and `configuration_digest`. Pin the installed runner code with `toolchain_digest`, obtained from `python -I -m delivery_assurance.adapters.pytest_worker --fingerprint` in the approved environment. Add `harness_inputs` with checkout-relative files and directories that cover the test, fixtures, plugins, and helpers. Set `harness_digest` using `delivery_assurance.pytest_evidence.harness_digest(root, tuple(harness_inputs))` on the approved checkout. Keep outputs outside those inputs. The producer verifies the harness before and after execution. Runner paths are resolved from the runner JSON file.
+Install the package and pinned pytest version in the protected verification environment. Create a trusted runner JSON file with `python` and `config` paths, `pytest_version`, and the approved SHA-256 values `python_digest` and `configuration_digest`. Pin the installed runner code with `toolchain_digest`, obtained from `python -I -m delivery_assurance.evidence.test_run.gateways.pytest_worker --fingerprint` in the approved environment. Add `harness_inputs` with checkout-relative files and directories that cover the test, fixtures, plugins, and helpers. Set `harness_digest` using `delivery_assurance.evidence.test_run.test_run_service.harness_digest(root, tuple(harness_inputs))` on the approved checkout. Keep outputs outside those inputs. The producer verifies the harness before and after execution. Runner paths are resolved from the runner JSON file.
 
 In the approved environment and checkout, `init` computes every digest and writes the runner JSON. It refuses to overwrite an existing file, and it prints the runner digest to pass to the gate as `--runner-digest`. Review the written file, then protect it with the rest of the harness.
 
@@ -550,7 +551,7 @@ delivery-assurance systems --plan assurance/system-plan.json --repo . --base "$B
 
 Affected mode needs commit IDs for `--candidate` and `--base`, so evidence for a source candidate carries a build receipt (see [Run and validate a pytest evaluation](#run-and-validate-a-pytest-evaluation)). Load the plan and policies from the trusted base, or require `policy-diff` to pass first as above. Otherwise a pull request could loosen the plan it is judged by.
 
-Upload `$LOGS` as a build artifact even when a step fails. Link its `summary.md` from the review so approvers can see the evidence behind the decision.
+Upload `$LOGS` as a build artifact even when a step fails. Link its summary.md from the review so approvers can see the evidence behind the decision.
 
 ## Troubleshooting
 
@@ -568,12 +569,12 @@ Upload `$LOGS` as a build artifact even when a step fails. Link its `summary.md`
 | `signature: evidence record ... is unsigned` | The policy requires signing and no `<record>.sigstore.json` exists | Sign the record in CI with `sigstore sign` or `sigstore attest`. |
 | `weakening ... - needs approval` | `policy-diff` found a change that loosens the policy | Add the printed approval entry with a review record, or revert the change. |
 
-Each run directory under `--log-dir` holds the full tool output for diagnosis. Start with `summary.md`, then the command logs it points to.
+Each run directory under `--log-dir` holds the full tool output for diagnosis. Start with summary.md, then the command logs it points to.
 
 ## Test
 
 ```sh
-uv run --locked python -m unittest discover -s tests -v
+uv run --locked python -m unittest discover -s tests -t . -v
 ```
 
 With `trudag` on `PATH` or `TRUDAG_TEST_CLI` set to its executable, the suite also checks a real TSF graph. It exercises a fresh pass, a verified contradiction, a validator exception, and stale evidence after relinking.
@@ -587,13 +588,17 @@ uv sync --locked --python 3.11
 uv run --locked ruff check .
 uv run --locked ruff format --check .
 uv run --locked mypy
-uv run --locked coverage run -m unittest discover -s tests -v
+uv run --locked coverage run -m unittest discover -s tests -t . -v
 uv run --locked coverage report
 uv run --locked python scripts/check_evidence_mutations.py
 ```
+
+Code lives in contexts and features: `delivery_assurance/<context>/<feature>/<feature>_<layer>.py` with the layers `domain` (pure), `service`, `cli` (the command handler) and `validator`, plus private `gateways/` for external programs. `platform/` holds plumbing with no domain. Each context's `commands()` names its commands, and `delivery_assurance/main.py` dispatches to them. Tests mirror the tree under `tests/<context>/<feature>/`.
 
 Measure startup, gate, systems, and criteria resource use with `uv run --locked python scripts/measure_resources.py --trudag "$TRUDAG"`. [Resource budgets](docs/resource-budgets.md) records the representative workloads, budgets, and measured baseline.
 
 Ruff enables all stable rule families with exceptions documented in `pyproject.toml` and at individual call sites. Mypy runs in strict mode on the package and demo with Python 3.11 as the target. Coverage includes branches and Python subprocesses launched by the CLI tests. The full suite must reach 94% combined line and branch coverage.
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
+
+Last checked at: 2026-12-05T21:52:11Z

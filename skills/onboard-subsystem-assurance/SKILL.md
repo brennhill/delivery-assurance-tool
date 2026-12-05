@@ -20,3 +20,5 @@ Every human decision comes from the human owner. The agent may prepare the recor
 ## Criteria-generated claims
 
 `delivery-assurance criteria --emit-tsf` turns a repository's documented success criteria into generated claims and leaf evaluations whose evidence is the linked tests. Those cover breadth: every stated criterion has a current test. This skill covers depth for the guarantees that matter most: an owner's prediction, a failure scenario and independent evidence. Keep interview-created claims as hand-written items; the generator never rewrites them. When an interview sharpens a generated criterion, change the requirement document and its tests, and regenerate, rather than editing the generated item.
+
+Last checked at: 2026-12-05T21:52:18Z
