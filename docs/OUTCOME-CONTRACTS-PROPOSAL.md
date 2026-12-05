@@ -1181,3 +1181,127 @@ resume, and assert durable state/read identity. Do not rely on sleeps or timing 
 removed guard, wrong witness, stale effect or duplicate child must fail the same oracle; setup
 failure alone is incomplete. The existing protected native result adapter authenticates the exact
 assertion's pass/fail, candidate and oracle, not the domain semantics of its implementation.
+
+## Resource-intensive operation safety
+
+The authoritative, protected inventory classifies operations that read/materialize large
+inputs, perform expensive computation or I/O, or otherwise risk exhausting shared worker
+resources or starving unrelated work. Discovery and review of this inventory are the
+controller and owner's responsibility: a caller must not infer applicability from the
+presence of the candidate's declaration. Both protected `resource_intensive_operations`
+and `cancellable_resource_operations` lists must exactly match the classified contracts,
+and both are explicit when any resource contracts exist. A candidate removing its resource
+section cannot escape the protected inventory, even if its replacement lock is generated.
+The same review verifies the real resource/worker scope and cancellation applicability.
+
+A significant resource-intensive operation adds `resource-intensive` to its existing
+`significance` list and includes the following section in the existing contract, alongside
+concurrency invariants if asynchronous. For example, the memory envelope here uses
+project-selected values illustrating audio processing; they are not universal defaults.
+
+```yaml
+resources:
+  input_processing: streaming
+  workload:
+    unit: input-bytes
+    sizes: [1048576, 104857600, 1073741824]
+    description: representative input sizes including large mixes, equivalent output format
+  limits:
+    memory:
+      metric: memory
+      unit: mib
+      scope: peak aggregate execution memory including child processes
+      maximum: 256
+      max_growth: 32
+    cpu:
+      metric: cpu-time
+      unit: milliseconds
+      scope: cumulative execution CPU time including child processes
+      maximum: 120000
+      max_growth: 119000
+    transfer:
+      metric: io-bytes
+      unit: bytes
+      scope: bytes written to scratch and uploaded during execution
+      maximum: 2147483648
+      max_growth: 2147483648
+  max_concurrent_per_worker: 1
+  execution_boundary: render
+  scaling_clause: resource-scaling
+  admission:
+    boundary: admission
+    clause: worker-capacity
+  responsiveness:
+    operation: jobs.read
+    boundary: jobs-read
+    max_elapsed_ms: 250
+    clause: unrelated-read
+  cancellation:
+    preserve_resources_until_execution_stops: true
+    boundary: cancel
+    release_boundary: cleanup
+    clause: cancellation-lifetime
+```
+
+All boundary names reference existing operation boundaries; clause IDs reference existing
+invariant or preservation clauses with both decision-phase proofs and paired negative
+controls. Stable metric families/units describe a quantity, not a mandatory budget:
+`memory` (bytes/mib), `cpu-time` and `elapsed-time` (milliseconds/seconds),
+`io-bytes` (bytes/mib), `io-operations` and `concurrency` (count). Name each limit
+and document its measurement scope (e.g. peak live heap, complete process-tree RSS,
+read vs written bytes, aggregate vs per-execution). Owners choose the relevant metrics
+and representative workload, not the tool. Streaming and bounded input processing require
+a memory limit. All sizes are positive integers, ordered with at least two different sizes;
+all metric maxima and maximum growth are nonnegative integers in the same unit. The
+native oracle measures each size and checks its ceiling and the observed range
+(maximum measurement minus minimum measurement) against `max_growth`. Project owners
+choose meaningful scale separation and acceptable growth, including for CPU and I/O
+that legitimately grow with workload; small-only or irrelevant fixtures are semantic
+findings, not adequate evidence. Review the instrumentation coverage, including native
+libraries and descendant processes when the contract promises aggregate memory.
+
+For `input_processing: bounded`, the workload also declares `max_input_units` (equal to
+its largest tested size) and `input_limit_clause`, with a separate native test proving
+oversized input rejection before unbounded allocation or work. Streaming uses incremental
+processing with declared memory growth and peak bounds; a memory assertion must exercise
+the actual consumption path, not just its final result. `input_processing: not-applicable`
+requires `workload.not_applicable_reason`; meaningful other scale points and limits are
+still necessary. Noncancellable operations use
+`cancellation: {not_applicable: "<owner-reviewed reason>"}`; the protected cancellable
+inventory must independently agree.
+
+Native proofs must separately demonstrate:
+
+- **Scaling:** execute representative size points, measure the actual declared quantities,
+  and compare both observed ceilings and growth with the protected budget. A control must
+  exercise a real excessive-use variant (e.g. whole-file materialization), not fabricate numbers.
+- **Admission:** saturate the worker with overlapping attempts. Measure actual concurrent
+  execution and verify the configured maximum, including release of the admission permit
+  at the real execution boundary. A control bypasses the admission guard.
+- **Responsiveness:** while resource execution occupies the configured capacity, exercise
+  the separately identified unrelated operation at its real boundary and prove successful
+  completion within the project's declared latency. A control makes it contend on the
+  resource/worker limit. An outcome that never finishes is not an accepted counterexample.
+- **Cancellation:** request cancellation while execution actually holds resources (e.g.
+  while a provider upload is paused); prove resources and admission permits remain valid
+  until execution stops, then are released. A control releases while execution is still alive.
+- **Bounded inputs**, when applicable: prove a larger-than-maximum input is rejected before
+  execution materializes it; a control permits the oversized execution.
+
+The resource validator requires independent assertion clauses and native pytest selectors
+for each obligation, including the `native-test-result-v1` capability, observing the relevant
+boundaries. Positive and negative cases use one native oracle function with distinct cases
+and identical approved definition files; both must include the resource contract document
+itself as a candidate-relative proof input. The protected controller verifies the exact
+native test report with the existing receipt mechanism and approves changes to the budget,
+oracle, scope or workload. The schema does not execute arbitrary expressions or trust
+candidate-declared measurements. Static admission cannot determine that a test measures
+aggregate memory, actual worker overlap, or a real cancellation path; owners must review
+the instrumented implementation and assertion against the numeric contract. The proof
+runner applies its existing isolation, timeouts and runner capacity restrictions. A
+technical crash/exhaustion or missing observation is incomplete, not a validated negative
+control. Native receipt and contract/leaf fingerprints make changed definitions stale;
+the existing protected evidence and TruDag decision gate admit only complete, qualified
+observations. The qualification fixture measures actual Python allocations, overlapping
+thread execution, unrelated read latency, and cancellation of a worker holding a temporary
+file; it does not claim measurements for any downstream product.
