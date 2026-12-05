@@ -1,6 +1,10 @@
 # Delivery Assurance Tool
 
-`delivery-assurance` gates a merge, rollout, or other delivery decision on the exact evaluation IDs declared in a policy. It runs strict graph lint and scored validation with the Eclipse Trustable Software Framework. Each required evaluation must have both a direct `trudag` score and a completed validator result scoped to the expected candidate, evaluation definition, and environment. [Eclipse TSF architecture](https://pages.eclipse.dev/eclipse/tsf/tsf/model/architecture.html)
+Delivery Assurance lets you require evidence that your software meets specific guarantees before you merge or roll it out. For example, if a CSV importer must leave the database unchanged when it rejects a row, you can require a check of that behavior for the exact build you plan to ship.
+
+- **Your team supplies the guarantees, checks, and policy.** Decide what the software must do, provide a check and a trusted validator that can evaluate its evidence, and specify which evaluations each delivery decision requires. A check can come from an existing integration test, a model checker, or a formal verifier.
+- **TruDAG organizes and runs the evaluations.** It uses the Eclipse Trustable Software Framework to link claims to supporting evidence, lint the graph, and score evaluations using your validators. [Eclipse TSF architecture](https://pages.eclipse.dev/eclipse/tsf/tsf/model/architecture.html)
+- **Delivery Assurance enforces the policy.** The `delivery-assurance` package runs TruDAG and requires a direct score and a completed validator result for every required evaluation. The result must match the expected candidate, evaluation definition, and environment. This lets your CI block delivery when required evidence is missing, stale, or shows that a guarantee failed.
 
 | Exit | Meaning |
 | --- | --- |
@@ -85,11 +89,36 @@ delivery-assurance systems --plan "$PLAN" --all \
 
 In the example, a Billing change runs Billing and Checkout and skips the Media workspace. A Media change runs Media only. The comparison uses the two committed trees, and a move includes its old and new paths. A match in `global_paths`, an unmapped path, or an empty diff selects every system. Include the source locations that define your scope and assurance policies in `global_paths` so edits to those inputs trigger an application-wide check. Missing commit objects or invalid plans block the affected run.
 
-`--system` runs exactly the named contexts. Affected mode adds transitively downstream contexts before running the selected graphs. A partial pass provides evidence for the selected systems. Use `--all` when the decision requires a fresh application-wide check. Each invocation uses one expected candidate and environment for its selected systems. Use separate CI invocations when evidence is scoped to different environments. Selection and full tool logs are saved under `--log-dir`. On the terminal only failures appear, sorted by system and evaluation ID, with the same exit codes as the single-graph command. A verified contradiction takes precedence over incomplete evidence across selected systems. The cost of scoring depends on the selected graphs. Unselected graphs launch no `trudag` commands.
+`--system` selects the named contexts and includes producers required by cross-system assumptions. Affected mode adds transitively downstream contexts before running the selected graphs. A partial pass provides evidence for the selected systems. Use `--all` when the decision requires a fresh application-wide check. Each invocation uses one expected candidate and environment for its selected systems. Use separate CI invocations when evidence is scoped to different environments. Selection and full tool logs are saved under `--log-dir`. On the terminal only failures appear, sorted by system and evaluation ID, with the same exit codes as the single-graph command. A verified contradiction takes precedence over incomplete evidence across selected systems. The cost of scoring depends on the selected graphs. Unselected graphs launch no `trudag` commands.
+
+A consumer can declare an assumption such as `system:billing/charge-atomicity@1` in its version 2 policy. The producer must be a declared dependency and its selected policy must require an evaluation whose `property` is exactly `charge-atomicity@1`. The systems gate verifies the producer and its required assumptions for the same candidate and environment, even when only the consumer was selected. A producer change uses the usual downstream selection. Use the systems gate for policies with cross-system assumptions.
 
 ## Policy and validator results
 
 The [example policy](examples/policy.json) has integer `version` 1 and a `decisions` object. Each decision maps an explicit, nonempty set of evaluation IDs to trusted fingerprints in the form `sha256:<64 lowercase hex digits>`. Use normative leaf statements with direct validators. Derive each fingerprint from the inputs that define that evaluation, including its check implementation and relevant configuration or fixtures. Change the fingerprint when those inputs change, even if the statement ID stays the same.
+
+A version 2 policy uses the same decision and evaluation IDs. Each evaluation value is an obligation with these required fields.
+
+| Field | Value |
+| --- | --- |
+| `property` | Immutable reference to the versioned guarantee |
+| `assumptions` | Ordered list of versioned assumptions, which may be empty |
+| `subject` | Immutable reference to the model, interface, or implementation scope |
+| `verifier` | Immutable reference to the approved verifier version |
+| `configuration` | SHA-256 digest of the verifier configuration |
+| `evaluation` | SHA-256 digest of the underlying evaluation inputs |
+
+An optional `verification` object requires the validator to report the same evidence kind and scope.
+
+| Kind | Scope fields |
+| --- | --- |
+| `test` | `test` holds the exact test ID. |
+| `bounded-model` | `bounds` maps bound names to nonnegative integers. |
+| `implementation-proof` | `obligations` names the required proof obligations and `assumptions` lists the assumptions the verifier may accept. |
+
+A bounded-model pass means the validator completed exploration within those bounds. A proof pass means all named obligations were discharged under the declared assumptions. A verified counterexample is a contradiction. Timeouts, unknown results, and undischarged obligations are incomplete. An exhaustive [lease model example](examples/lease_model.py) tests the bounded-model path and produces a counterexample when the model allows expired workers to commit.
+
+Use `delivery_assurance.obligation_fingerprint(evaluation_id, observed_definition)` in a trusted validator to produce the result fingerprint once it has verified the observed definition. The fingerprint covers the whole obligation and its evaluation ID. Editing any field makes a result for the previous definition stale. Candidate and environment are still checked separately. Criteria generation can write TSF files for either version. Its optional `--policy` refresh supports version 1 policies.
 
 A trusted validator verifies evidence using the project's existing verifier. At the end of its evaluation, it appends a JSON line to the fresh path supplied by the gate in `DELIVERY_ASSURANCE_RESULTS_FILE`. Without that environment variable, a validator can still support standalone `trudag score` by returning its score as usual. The [synthetic validator](examples/tsf/.dotstop_extensions/validators.py) shows the append and score contract.
 
@@ -124,8 +153,9 @@ In each document, criteria are the top-level list items under the `Success crite
 Tests link to criteria in any of these forms. A test can name several IDs.
 
 ```python
-@pytest.mark.criterion("notifications.SC1", "notifications.SC2")   # primary form for pytest
+@pytest.mark.criterion("notifications.SC1", "notifications.SC2")  # primary form for pytest
 def test_delivery(): ...
+
 
 def test_inbox():
     """Criterion: notifications.SC1"""
@@ -177,7 +207,7 @@ delivery-assurance criteria --root . --config criteria.json --changed $(git diff
 
 ### Emit TSF claims from criteria
 
-`--emit-tsf DIR` writes one claim (`CRIT-<ID>.md`) and one leaf evaluation (`CRITEVAL-<ID>.md`) per active criterion into a TSF workspace. The evaluation lists the linked tests as evidence (`type: criterion_tests`) and references their files. Its configuration carries a fingerprint over the criterion text and the linked test files; `delivery_assurance_criteria.criterion_fingerprint` computes the same value for your trusted validator. With `--policy FILE [--decision merge]` the command also replaces the generated `CRITEVAL-*` entries of that decision with the current fingerprints, so editing a criterion or its tests makes old evidence stale at the gate.
+`--emit-tsf DIR` writes one claim (`CRIT-<ID>.md`) and one leaf evaluation (`CRITEVAL-<ID>.md`) per active criterion into a TSF workspace. The evaluation lists the linked tests as evidence (`type: criterion_evidence`) and references their files. Its configuration carries a fingerprint over the criterion text and the linked test files; `delivery_assurance_criteria.criterion_fingerprint` computes the same value for your trusted validator. With `--policy FILE [--decision merge]` the command also replaces the generated `CRITEVAL-*` entries of that decision with the current fingerprints, so editing a criterion or its tests makes old evidence stale at the gate.
 
 A criterion proved by checks gets an evaluation of type `criterion_evidence` that lists each check with its recorded-result path. Record each run where the check executes:
 
@@ -190,6 +220,45 @@ The record holds the check's declaration, the candidate, the exit code and the l
 
 Generated files carry `generated-by: delivery-assurance criteria` in their front matter. Only those files are rewritten or removed; a hand-written claim with the same name stops the run with exit 2. The command prints the `trudag manage add-item`, `create-link` and `remove-item` commands for new and retired items; run them in the workspace to update the graph.
 
+### Register one evaluation from a test
+
+In an initialized TruDAG workspace, register a single linked test and print the proposed merge policy entry.
+
+```sh
+delivery-assurance criteria --root . --emit-tsf "$WORKSPACE" \
+  --from-test importer.SC1 tests/test_importer.py::test_rollback --decision merge
+```
+
+The test must already be linked to the active criterion by a supported marker. The command creates the claim and evaluation, registers both with TruDAG, and links them. Repeating the command preserves existing graph entries and links. Review the JSON printed on stdout before adding its entry to the protected policy. The generated evaluation uses the built-in pytest validator. Install Delivery Assurance into the same environment as TruDAG so it can discover the validator entry point.
+
+### Run and validate a pytest evaluation
+
+Install the package and pinned pytest version in the protected verification environment. Create a trusted runner JSON file with `python` and `config` paths, `pytest_version`, and the approved SHA-256 values `python_digest` and `configuration_digest`. Pin the installed runner code with `toolchain_digest`, obtained from `python -I -m delivery_assurance_pytest_worker --fingerprint` in the approved environment. Add `harness_inputs` with checkout-relative files and directories that cover the test, fixtures, plugins, and helpers. Set `harness_digest` using `delivery_assurance_pytest.harness_digest(root, tuple(harness_inputs))` on the approved checkout. Keep outputs outside those inputs. The producer verifies the harness before and after execution. Runner paths are resolved from the runner JSON file.
+
+```sh
+DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$(
+  delivery-assurance pytest-evidence --root "$WORKSPACE" --runner "$RUNNER_SPEC" \
+    --artifact "$ARTIFACT" --candidate "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" \
+    --criterion importer.SC1 --test tests/test_importer.py::test_rollback \
+    --output "$TRUSTED_EVIDENCE_DIR"
+)" || exit $?
+export DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR
+```
+
+Pass the SHA-256 of the approved runner JSON to the gate with `--runner-digest`. Supply `--config` to the evidence producer when the criteria generator used custom discovery configuration. The runner passes the artifact path to the owner-approved test in `DELIVERY_ASSURANCE_TEST_ARTIFACT`. Publish the fresh directory only when the producer command succeeds. A completed assertion failure is recorded as a contradiction. A skip, deselection, launch error, timeout, or test error makes the verification incomplete. CI must also check the producer's own exit status before invoking the gate.
+
+For a source candidate, supply `--provenance` with a protected build receipt containing the immutable `source` identity and `artifact` SHA-256. The runner matches both fields to the expected candidate and observed artifact. When the candidate identifies source, pass the expected release SHA-256 to the gate with `--artifact-digest`. Runner and artifact pins apply to results that declare those bindings. The built-in pytest validator requires both bindings on its results. Keep the approved test harness, runner spec, build receipt, interpreter environment, and evidence directory under the protected workflow's control. Execute untrusted artifacts outside the protected harness's process and filesystem boundary. The trust boundary below describes how to arrange those inputs.
+
+### Run the importer example
+
+Use the source checkout's dev environment and a pinned TruDAG executable with Delivery Assurance installed alongside it. Each run takes a new output directory.
+
+```sh
+uv run --locked python -m examples.importer_demo "$(mktemp -d)/pass" --trudag "$TRUDAG"
+```
+
+Use `--scenario fail` to remove rollback protection. The test observes the database after rejection and the gate exits 1. `--scenario skipped` and `--scenario stale` exercise exit 2. Each run keeps the candidate artifact, approved graph, verifier receipt, and logs in the output directory.
+
 ## CI/CD integration and trust boundary
 
 Run the gate as a required job or promotion step under a trusted workflow or deployment controller. Keep its exit status, and retain the entire log directory as a build artifact on both success and failure. Raw validator and tool logs inherit the sensitivity of the input evidence. Apply the same access controls and retention rules to the logs.
@@ -201,7 +270,25 @@ Treat candidate-produced reports as inputs to verification. A trusted validator 
 ## Test
 
 ```sh
-python3 -m unittest discover -s tests -v
+uv run --locked python -m unittest discover -s tests -v
 ```
 
 With `trudag` on `PATH` or `TRUDAG_TEST_CLI` set to its executable, the suite also checks a real TSF graph. It exercises a fresh pass, a verified contradiction, a validator exception, and stale evidence after relinking.
+
+## Development checks
+
+Use [uv](https://docs.astral.sh/uv/) to install the locked development dependencies. Install the pinned TruDAG version listed above and set `TRUDAG_TEST_CLI` to its absolute executable path before running the full suite.
+
+```sh
+uv sync --locked --python 3.11
+uv run --locked ruff check .
+uv run --locked ruff format --check .
+uv run --locked mypy
+uv run --locked coverage run -m unittest discover -s tests -v
+uv run --locked coverage report
+uv run --locked python scripts/check_evidence_mutations.py
+```
+
+Ruff enables all stable rule families with exceptions documented in `pyproject.toml` and at individual call sites. Mypy runs in strict mode on the package and demo with Python 3.11 as the target. Coverage includes branches and Python subprocesses launched by the CLI tests. The full suite must reach 94% combined line and branch coverage.
+
+The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.

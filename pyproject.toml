@@ -14,5 +14,71 @@ license-files = ["LICENSE"]
 [project.scripts]
 delivery-assurance = "delivery_assurance:main"
 
+[project.entry-points."trustable.validator.plugins"]
+delivery_assurance = "delivery_assurance_tsf"
+
 [tool.setuptools]
-py-modules = ["delivery_assurance", "delivery_assurance_criteria", "delivery_assurance_systems"]
+py-modules = [
+    "delivery_assurance", "delivery_assurance_criteria", "delivery_assurance_systems",
+    "delivery_assurance_pytest", "delivery_assurance_pytest_worker", "delivery_assurance_tsf",
+]
+
+[dependency-groups]
+dev = [
+    "coverage>=7.18.0",
+    "hypothesis>=6.170.27",
+    "mypy>=2.4.1",
+    "pytest>=9.2.0",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+target-version = "py311"
+extend-exclude = [".beads"]
+force-exclude = true
+line-length = 100
+
+[tool.ruff.lint]
+select = ["ALL"]
+ignore = [
+    "COM812", "ISC001", # Leave formatting decisions to Ruff format.
+    "CPY001",          # The repository carries a single LICENSE file.
+    # Require consistent docstrings where present. Document public contracts and non-obvious behavior.
+    "D100", "D101", "D102", "D103", "D104", "D105", "D106", "D107",
+    "D203", "D213", # Use no blank line before a class docstring and start the summary on line one.
+    "E501",            # Ruff format leaves some strings and literals intact.
+    "EM101", "EM102", "TRY003", # Keep one-off error messages at the raise site.
+    "TRY301", # Allow local validation inside a block that translates errors.
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/*.py" = ["ANN", "INP001", "PT", "S101", "S603", "S607"]
+"examples/**/*.py" = ["INP001", "S603"]
+"scripts/*.py" = ["INP001", "T201"]
+# These CLI modules intentionally write terminal output. Gate JSON readers return dynamic data.
+"delivery_assurance.py" = ["ANN401", "T201"]
+"delivery_assurance_criteria.py" = ["T201"]
+
+[tool.mypy]
+python_version = "3.11"
+strict = true
+explicit_package_bases = true
+warn_unreachable = true
+enable_error_code = ["ignore-without-code", "redundant-expr", "possibly-undefined"]
+files = [
+    "delivery_assurance.py", "delivery_assurance_criteria.py", "delivery_assurance_systems.py",
+    "delivery_assurance_pytest.py", "delivery_assurance_pytest_worker.py", "delivery_assurance_tsf.py",
+    "examples/demo.py", "examples/lease_model.py", "examples/importer_demo.py", "examples/importer",
+]
+
+[tool.coverage.run]
+branch = true
+patch = ["subprocess"]
+source_dirs = ["."]
+omit = ["tests/*", "examples/*", ".beads/*", "build/*", ".venv/*"]
+
+[tool.coverage.report]
+include = ["delivery_assurance*.py"]
+fail_under = 94
+show_missing = true
+precision = 2

@@ -2,12 +2,12 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from examples import demo
 
@@ -18,6 +18,60 @@ if "TRUDAG_TEST_CLI" in os.environ and not TRUDAG:
 
 @unittest.skipUnless(TRUDAG, "install trudag or set TRUDAG_TEST_CLI to run integration")
 class TrudagTests(unittest.TestCase):
+    def test_generate_single_eval_and_resume_graph_registration(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            workspace = root / "workspace"
+            demo.setup(workspace, TRUDAG)
+            docs = workspace / "docs" / "goals"
+            docs.mkdir(parents=True)
+            (docs / "importer.md").write_text(
+                "## Success criteria\n\n- **[importer.SC1]** Rejected rows are atomic.\n"
+            )
+            tests = workspace / "tests"
+            tests.mkdir()
+            (tests / "test_importer.py").write_text(
+                'import pytest\n@pytest.mark.criterion("importer.SC1")\n'
+                "def test_rollback():\n    pass\n"
+            )
+            command = [
+                sys.executable,
+                str(demo.ROOT / "delivery_assurance.py"),
+                "criteria",
+                "--root",
+                str(workspace),
+                "--emit-tsf",
+                str(workspace),
+                "--from-test",
+                "importer.SC1",
+                "tests/test_importer.py::test_rollback",
+                "--trudag",
+                TRUDAG,
+            ]
+            original_claim = (workspace / "CLAIM-001.md").read_bytes()
+            first = subprocess.check_output(command, cwd=workspace, text=True)
+            graph = (workspace / ".dotstop.dot").read_bytes()
+            second = subprocess.check_output(command, cwd=workspace, text=True)
+            self.assertEqual(first, second)
+            self.assertEqual(graph, (workspace / ".dotstop.dot").read_bytes())
+            self.assertEqual(original_claim, (workspace / "CLAIM-001.md").read_bytes())
+            self.assertIn("CRITEVAL-IMPORTER_SC1", json.loads(first)["decisions"]["merge"])
+            leaf = workspace / "CRITEVAL-IMPORTER_SC1.md"
+            original_leaf = leaf.read_bytes()
+            policy = root / "policy.json"
+            policy.write_text(first)
+            subprocess.check_output(
+                [*command[:7], "--policy", str(policy), "--no-lock"], cwd=workspace, text=True
+            )
+            self.assertEqual(leaf.read_bytes(), original_leaf)
+            self.assertEqual(json.loads(policy.read_text()), json.loads(first))
+            link = subprocess.check_output(
+                [TRUDAG, "manage", "show-link", "CRIT-IMPORTER_SC1", "CRITEVAL-IMPORTER_SC1"],
+                cwd=workspace,
+                text=True,
+            )
+            self.assertTrue(link.strip().endswith("=> LINKED"), link)
+
     def test_pass_contradiction_and_stale_evidence_even_after_relink(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -65,22 +119,50 @@ class TrudagTests(unittest.TestCase):
             subprocess.run(["git", "clone", "-q", str(workspace), str(other)], check=True)
             demo.write_receipt(other, "fail", updated)
             plan = root / "plan.json"
-            plan.write_text(json.dumps({
-                "version": 1, "global_paths": [], "systems": {
-                    ident: {"workspace": str(location), "policy": str(policy), "decision": "merge",
-                            "paths": [ident], "depends_on": []}
-                    for ident, location in (("selected", workspace), ("unaffected", other))
-                },
-            }), encoding="utf-8")
+            plan.write_text(
+                json.dumps(
+                    {
+                        "version": 1,
+                        "global_paths": [],
+                        "systems": {
+                            ident: {
+                                "workspace": str(location),
+                                "policy": str(policy),
+                                "decision": "merge",
+                                "paths": [ident],
+                                "depends_on": [],
+                            }
+                            for ident, location in (("selected", workspace), ("unaffected", other))
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
             system_logs = root / "system-logs"
-            systems = [sys.executable, str(demo.ROOT / "delivery_assurance.py"), "systems",
-                       "--plan", str(plan), "--candidate", demo.CANDIDATE, "--environment", demo.ENVIRONMENT,
-                       "--log-dir", str(system_logs), "--trudag", TRUDAG]
-            result = subprocess.run([*systems, "--system", "selected"], capture_output=True, text=True)
+            systems = [
+                sys.executable,
+                str(demo.ROOT / "delivery_assurance.py"),
+                "systems",
+                "--plan",
+                str(plan),
+                "--candidate",
+                demo.CANDIDATE,
+                "--environment",
+                demo.ENVIRONMENT,
+                "--log-dir",
+                str(system_logs),
+                "--trudag",
+                TRUDAG,
+            ]
+            result = subprocess.run(
+                [*systems, "--system", "selected"], check=False, capture_output=True, text=True
+            )
             self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
-            run, = system_logs.iterdir()
+            (run,) = system_logs.iterdir()
             self.assertFalse((run / "unaffected").exists())
-            result = subprocess.run([*systems, "--all"], capture_output=True, text=True)
+            result = subprocess.run(
+                [*systems, "--all"], check=False, capture_output=True, text=True
+            )
             self.assertEqual(result.returncode, 1, result.stderr)
             self.assertIn("unaffected/EVAL-001 contradiction", result.stderr)
 

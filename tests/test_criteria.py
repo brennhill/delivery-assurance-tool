@@ -3,15 +3,15 @@
 import contextlib
 import io
 import json
-from pathlib import Path
 import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from delivery_assurance_criteria import main  # noqa: E402
+from delivery_assurance_criteria import Config, check_result, main, scan
 
 DOC = """# Notifications
 
@@ -31,13 +31,13 @@ DOC = """# Notifications
 - Not a criterion either.
 """
 
-PY_TEST = '''import pytest
+PY_TEST = """import pytest
 
 
 @pytest.mark.criterion("notifications.SC1")
 def test_users_see_notifications():
     pass
-'''
+"""
 
 
 class CriteriaTests(unittest.TestCase):
@@ -76,11 +76,17 @@ class CriteriaTests(unittest.TestCase):
         self.assert_finding("unlinked", "notifications.SC1")
 
     def test_pending_needs_reason(self):
-        self.write("docs/goals/notifications.md", DOC.replace("(pending: delivery worker not built)", "(pending)"))
+        self.write(
+            "docs/goals/notifications.md",
+            DOC.replace("(pending: delivery worker not built)", "(pending)"),
+        )
         self.assert_finding("pending-without-reason", "notifications.SC2")
 
     def test_unknown_id_in_test_fails(self):
-        self.write("tests/test_other.py", '@pytest.mark.criterion("notifications.SC7")\ndef test_x():\n    pass\n')
+        self.write(
+            "tests/test_other.py",
+            '@pytest.mark.criterion("notifications.SC7")\ndef test_x():\n    pass\n',
+        )
         self.assert_finding("unknown-id", "notifications.SC7")
 
     def test_duplicate_id_fails_within_and_across_docs(self):
@@ -90,7 +96,10 @@ class CriteriaTests(unittest.TestCase):
         self.assert_finding("duplicate-id", "notifications.SC1")
 
     def test_missing_id_and_wrong_prefix_fail(self):
-        self.write("docs/goals/schema.md", "## Success criteria\n\n- Plain item.\n- **[other.SC1]** Wrong.\n")
+        self.write(
+            "docs/goals/schema.md",
+            "## Success criteria\n\n- Plain item.\n- **[other.SC1]** Wrong.\n",
+        )
         self.write("tests/test_schema.py", "# Criterion: other.SC1\n")
         code, _, err = self.run_tool(lock=False)
         self.assertEqual(code, 1)
@@ -98,7 +107,10 @@ class CriteriaTests(unittest.TestCase):
         self.assertIn("docs/goals/schema.md: wrong-prefix: other.SC1:", err)
 
     def test_docstring_tag_and_several_ids_link(self):
-        self.write("tests/test_notifications.py", 'def test_x():\n    """Proves it.\n\n    Criterion: notifications.SC1, notifications.SC2\n    """\n')
+        self.write(
+            "tests/test_notifications.py",
+            'def test_x():\n    """Proves it.\n\n    Criterion: notifications.SC1, notifications.SC2\n    """\n',
+        )
         code, out, err = self.run_tool("--json", lock=False)
         self.assertEqual(code, 0, err)
         tests = {c["id"]: c["tests"] for c in json.loads(out)["criteria"]}
@@ -107,7 +119,10 @@ class CriteriaTests(unittest.TestCase):
 
     def test_typescript_comment_links(self):
         self.write("tests/test_notifications.py", "")
-        self.write("web/src/inbox.test.ts", "// criterion: notifications.SC1\nit('shows new items', () => {});\n")
+        self.write(
+            "web/src/inbox.test.ts",
+            "// criterion: notifications.SC1\nit('shows new items', () => {});\n",
+        )
         code, out, err = self.run_tool("--json", lock=False)
         self.assertEqual(code, 0, err)
         tests = {c["id"]: c["tests"] for c in json.loads(out)["criteria"]}
@@ -125,14 +140,22 @@ class CriteriaTests(unittest.TestCase):
         code, _, err = self.run_tool()
         self.assertEqual(code, 1)
         self.assertIn(": changed: notifications.SC1:", err)
-        self.write("docs/goals/notifications.md", DOC.replace("- **[notifications.SC2]** (pending: delivery worker not built) Notifications retry.\n", ""))
+        self.write(
+            "docs/goals/notifications.md",
+            DOC.replace(
+                "- **[notifications.SC2]** (pending: delivery worker not built) Notifications retry.\n",
+                "",
+            ),
+        )
         code, _, err = self.run_tool()
         self.assertIn("criteria.lock.json: retired: notifications.SC2:", err)
 
     def test_changed_lane_skips_unrelated_changes(self):
         self.write("tests/test_notifications.py", "")
         self.assertEqual(self.run_tool("--changed", "src/app.py", lock=False)[0], 0)
-        self.assertEqual(self.run_tool("--changed", "docs/goals/notifications.md", lock=False)[0], 1)
+        self.assertEqual(
+            self.run_tool("--changed", "docs/goals/notifications.md", lock=False)[0], 1
+        )
 
     def test_configuration_errors_exit_2(self):
         self.assertEqual(self.run_tool("--id-pattern", "(", lock=False)[0], 2)
@@ -144,8 +167,15 @@ class CriteriaTests(unittest.TestCase):
         self.write("req/spec.md", "## Acceptance\n\n- REQ-1 Works.\n")
         self.write("tests/test_spec.py", "# Criterion: REQ-1\n")
         code, _, err = self.run_tool(
-            "--docs", "req/*.md", "--section", "Acceptance", "--id-pattern", r"(?P<id>REQ-\d+)",
-            "--tests", "tests/test_spec.py", lock=False,
+            "--docs",
+            "req/*.md",
+            "--section",
+            "Acceptance",
+            "--id-pattern",
+            r"(?P<id>REQ-\d+)",
+            "--tests",
+            "tests/test_spec.py",
+            lock=False,
         )
         self.assertEqual(code, 0, err)
 
@@ -155,16 +185,29 @@ class CriteriaTests(unittest.TestCase):
         (workspace / "CLAIM-001.md").write_text("---\nnormative: true\n---\n\nHand written.\n")
         (workspace / "CRIT-MANUAL.md").write_text("---\nnormative: true\n---\n\nInterview claim.\n")
         policy = workspace / "policy.json"
-        policy.write_text(json.dumps({"version": 1, "decisions": {"merge": {"EVAL-001": "sha256:" + "0" * 64}}}))
-        code, out, err = self.run_tool("--emit-tsf", str(workspace), "--policy", str(policy), lock=False)
+        policy.write_text(
+            json.dumps(
+                {
+                    "version": 1,
+                    "metadata": 0.5,
+                    "decisions": {"merge": {"EVAL-001": "sha256:" + "0" * 64}},
+                }
+            )
+        )
+        code, out, err = self.run_tool(
+            "--emit-tsf", str(workspace), "--policy", str(policy), lock=False
+        )
         self.assertEqual(code, 0, err)
         claim = workspace / "CRIT-NOTIFICATIONS_SC1.md"
         leaf = workspace / "CRITEVAL-NOTIFICATIONS_SC1.md"
         self.assertIn("generated-by: delivery-assurance criteria", claim.read_text())
         self.assertIn("tests/test_notifications.py::test_users_see_notifications", leaf.read_text())
         self.assertFalse((workspace / "CRIT-NOTIFICATIONS_SC2.md").exists())  # pending
-        self.assertIn("trudag manage create-link CRIT-NOTIFICATIONS_SC1 CRITEVAL-NOTIFICATIONS_SC1", out)
+        self.assertIn(
+            "trudag manage create-link CRIT-NOTIFICATIONS_SC1 CRITEVAL-NOTIFICATIONS_SC1", out
+        )
         self.assertTrue((workspace / "CRIT-MANUAL.md").exists())
+        self.assertEqual(json.loads(policy.read_text())["metadata"], 0.5)
         decisions = json.loads(policy.read_text())["decisions"]["merge"]
         self.assertIn("EVAL-001", decisions)
         first = decisions["CRITEVAL-NOTIFICATIONS_SC1"]
@@ -174,7 +217,10 @@ class CriteriaTests(unittest.TestCase):
         refreshed = json.loads(policy.read_text())["decisions"]["merge"]
         self.assertNotEqual(first, refreshed["CRITEVAL-NOTIFICATIONS_SC1"])
         # A retired criterion removes only its generated items.
-        self.write("docs/goals/notifications.md", DOC.replace("**[notifications.SC1]**", "**[notifications.SC3]**"))
+        self.write(
+            "docs/goals/notifications.md",
+            DOC.replace("**[notifications.SC1]**", "**[notifications.SC3]**"),
+        )
         self.write("tests/test_notifications.py", PY_TEST.replace("SC1", "SC3"))
         code, out, err = self.run_tool("--emit-tsf", str(workspace), lock=False)
         self.assertEqual(code, 0, err)
@@ -182,10 +228,23 @@ class CriteriaTests(unittest.TestCase):
         self.assertIn("trudag manage remove-item CRIT-NOTIFICATIONS_SC1", out)
         self.assertTrue((workspace / "CRIT-MANUAL.md").exists())
 
+    def test_emit_preserves_high_precision_policy_metadata(self):
+        workspace = self.root / "assurance"
+        policy = self.root / "policy.json"
+        value = "0.123456789012345678901"
+        policy.write_text('{"version":1,"decisions":{},"metadata":' + value + "}")
+        code, _, err = self.run_tool(
+            "--emit-tsf", str(workspace), "--policy", str(policy), lock=False
+        )
+        self.assertEqual(code, 0, err)
+        self.assertIn(value, policy.read_text())
+
     def test_emit_refuses_to_overwrite_manual_item(self):
         workspace = self.root / "assurance"
         workspace.mkdir()
-        (workspace / "CRIT-NOTIFICATIONS_SC1.md").write_text("---\nnormative: true\n---\n\nManual.\n")
+        (workspace / "CRIT-NOTIFICATIONS_SC1.md").write_text(
+            "---\nnormative: true\n---\n\nManual.\n"
+        )
         self.assertEqual(self.run_tool("--emit-tsf", str(workspace), lock=False)[0], 2)
 
     # --- evidence manifest and decisions ---------------------------------------------------
@@ -215,18 +274,36 @@ checks:
 
     def test_json_manifest_and_custom_path(self):
         self.write("tests/test_notifications.py", "")
-        manifest = {"version": 1, "checks": [{"id": "g", "kind": "ci-check", "command": "x", "lane": "push", "proves": ["notifications.SC1"]}]}
+        manifest = {
+            "version": 1,
+            "checks": [
+                {
+                    "id": "g",
+                    "kind": "ci-check",
+                    "command": "x",
+                    "lane": "push",
+                    "proves": ["notifications.SC1"],
+                }
+            ],
+        }
         self.write("ev.json", json.dumps(manifest))
         self.assertEqual(self.run_tool("--evidence", "ev.json", lock=False)[0], 0)
 
     def test_manifest_rules(self):
-        bad = self.MANIFEST.replace("[notifications.SC1]", "[notifications.SC8]").replace("kind: smoke", "kind: manual")
+        bad = self.MANIFEST.replace("[notifications.SC1]", "[notifications.SC8]").replace(
+            "kind: smoke", "kind: manual"
+        )
         bad += "  - id: make-check\n    kind: gate\n    command: make\n    lane: merge\n    proves: [notifications.SC1]\n"
         bad += "  - id: half\n    kind: gate\n"
         self.write("assurance/evidence.yaml", bad)
         code, _, err = self.run_tool(lock=False)
         self.assertEqual(code, 1)
-        for finding in ("unknown-id: notifications.SC8", "check-kind: smoke", "duplicate-check: make-check", "check-incomplete: half"):
+        for finding in (
+            "unknown-id: notifications.SC8",
+            "check-kind: smoke",
+            "duplicate-check: make-check",
+            "check-incomplete: half",
+        ):
             self.assertIn(f"assurance/evidence.yaml: {finding}:", err)
 
     def test_malformed_manifest_exits_2(self):
@@ -236,27 +313,42 @@ checks:
     def test_decision_settles_a_criterion_when_its_record_exists(self):
         self.write("tests/test_notifications.py", "")
         self.write("docs/decisions/0001.md", "Approved.\n")
-        doc = DOC.replace("**[notifications.SC1]**", "**[notifications.SC1]** (decision: Brenn, 2026-11-28, docs/decisions/0001.md)")
+        doc = DOC.replace(
+            "**[notifications.SC1]**",
+            "**[notifications.SC1]** (decision: Brenn, 2026-11-28, docs/decisions/0001.md)",
+        )
         self.write("docs/goals/notifications.md", doc)
         code, out, err = self.run_tool("--json", lock=False)
         self.assertEqual(code, 0, err)
-        decision = {c["id"]: c["decision"] for c in json.loads(out)["criteria"]}["notifications.SC1"]
-        self.assertEqual(decision, {"approver": "Brenn", "date": "2026-11-28", "record": "docs/decisions/0001.md"})
-        url = DOC.replace("**[notifications.SC1]**", "**[notifications.SC1]** (decision: Brenn, 2026-11-28, https://github.com/o/r/pull/1)")
+        decision = {c["id"]: c["decision"] for c in json.loads(out)["criteria"]}[
+            "notifications.SC1"
+        ]
+        self.assertEqual(
+            decision,
+            {"approver": "Brenn", "date": "2026-11-28", "record": "docs/decisions/0001.md"},
+        )
+        url = DOC.replace(
+            "**[notifications.SC1]**",
+            "**[notifications.SC1]** (decision: Brenn, 2026-11-28, https://github.com/o/r/pull/1)",
+        )
         self.write("docs/goals/notifications.md", url)
         self.assertEqual(self.run_tool(lock=False)[0], 0)
 
     def test_decision_needs_all_fields_and_an_existing_record(self):
         self.write("tests/test_notifications.py", "")
-        for body, finding in (("Brenn, 2026-11-28, docs/missing.md", "decision-record-missing"),
-                              ("Brenn, yesterday, docs/missing.md", "decision-incomplete"),
-                              ("", "decision-incomplete")):
+        for body, finding in (
+            ("Brenn, 2026-11-28, docs/missing.md", "decision-record-missing"),
+            ("Brenn, yesterday, docs/missing.md", "decision-incomplete"),
+            ("", "decision-incomplete"),
+        ):
             marker = f"(decision: {body})" if body else "(decision)"
-            self.write("docs/goals/notifications.md", DOC.replace("**[notifications.SC1]**", f"**[notifications.SC1]** {marker}"))
+            self.write(
+                "docs/goals/notifications.md",
+                DOC.replace("**[notifications.SC1]**", f"**[notifications.SC1]** {marker}"),
+            )
             self.assert_finding(finding, "notifications.SC1")
 
     def test_emit_tsf_for_checks_and_recorded_results(self):
-        from delivery_assurance_criteria import Config, check_result, scan
         self.write("tests/test_notifications.py", "")
         self.write("assurance/evidence.yaml", self.MANIFEST)
         workspace = self.root / "tsf"
@@ -268,24 +360,62 @@ checks:
         self.assertIn("assurance/results/make-check.json", leaf)
         report = scan(Config(root=self.root, lock=None))
         check = report.checks["make-check"]
-        self.assertEqual(check_result(self.root, "assurance/results", check, "abc"), "incomplete")  # absent
+        self.assertEqual(
+            check_result(self.root, "assurance/results", check, "abc"), "incomplete"
+        )  # absent
         self.write("logs/check.log", "all green\n")
-        code, _, err = self.run_tool("--record-check", "make-check", "--candidate", "abc", "--exit-code", "0",
-                                     "--log", str(self.root / "logs/check.log"), lock=False)
+        code, _, err = self.run_tool(
+            "--record-check",
+            "make-check",
+            "--candidate",
+            "abc",
+            "--exit-code",
+            "0",
+            "--log",
+            str(self.root / "logs/check.log"),
+            lock=False,
+        )
         self.assertEqual(code, 0, err)
         self.assertEqual(check_result(self.root, "assurance/results", check, "abc"), "pass")
-        self.assertEqual(check_result(self.root, "assurance/results", check, "def"), "incomplete")  # other candidate
+        self.assertEqual(
+            check_result(self.root, "assurance/results", check, "def"), "incomplete"
+        )  # other candidate
         self.write("logs/check.log", "edited\n")
-        self.assertEqual(check_result(self.root, "assurance/results", check, "abc"), "incomplete")  # log changed
-        self.run_tool("--record-check", "make-check", "--candidate", "abc", "--exit-code", "2",
-                      "--log", str(self.root / "logs/check.log"), lock=False)
+        self.assertEqual(
+            check_result(self.root, "assurance/results", check, "abc"), "incomplete"
+        )  # log changed
+        self.run_tool(
+            "--record-check",
+            "make-check",
+            "--candidate",
+            "abc",
+            "--exit-code",
+            "2",
+            "--log",
+            str(self.root / "logs/check.log"),
+            lock=False,
+        )
         self.assertEqual(check_result(self.root, "assurance/results", check, "abc"), "fail")
         changed = scan(Config(root=self.root, lock=None))
         self.write("assurance/evidence.yaml", self.MANIFEST.replace("make check", "make check-all"))
         changed = scan(Config(root=self.root, lock=None)).checks["make-check"]
-        self.assertEqual(check_result(self.root, "assurance/results", changed, "abc"), "incomplete")  # declaration moved
-        self.assertEqual(self.run_tool("--record-check", "nope", "--candidate", "a", "--exit-code", "0",
-                                       "--log", str(self.root / "logs/check.log"), lock=False)[0], 2)
+        self.assertEqual(
+            check_result(self.root, "assurance/results", changed, "abc"), "incomplete"
+        )  # declaration moved
+        self.assertEqual(
+            self.run_tool(
+                "--record-check",
+                "nope",
+                "--candidate",
+                "a",
+                "--exit-code",
+                "0",
+                "--log",
+                str(self.root / "logs/check.log"),
+                lock=False,
+            )[0],
+            2,
+        )
 
     def test_scan_is_fast(self):
         for index in range(300):

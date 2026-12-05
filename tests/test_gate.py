@@ -2,22 +2,23 @@
 
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
 import unittest
+from pathlib import Path
 
-from examples import demo
+from delivery_assurance import obligation_fingerprint, valid_verification
+from examples import demo, lease_model
 
 ROOT = Path(__file__).resolve().parents[1]
 FINGERPRINT = "sha256:" + "a" * 64
 CANDIDATE = "build-421"
 ENVIRONMENT = "runner-v2"
 
-TOOL = '''
+TOOL = """
 import json
 import os
 from pathlib import Path
@@ -39,7 +40,7 @@ results = os.environ["DELIVERY_ASSURANCE_RESULTS_FILE"]
 if fixture["results"] is not None:
     Path(results).write_text(fixture["results"])
 sys.exit(fixture["score_exit"])
-'''
+"""
 
 
 def score(ident, value, origin="Validator with References"):
@@ -71,26 +72,55 @@ class GateTests(unittest.TestCase):
         self.write_policy("EVAL-002", "EVAL-001")
 
     def write_policy(self, *ids):
-        data = {"version": 1, "decisions": {"merge": {ident: FINGERPRINT for ident in ids}}}
+        data = {"version": 1, "decisions": {"merge": dict.fromkeys(ids, FINGERPRINT)}}
         self.policy.write_text(json.dumps(data))
 
-    def gate(self, scores=(), results=(), lint_exit=0, score_exit=0, *, dump=None, decision="merge", timeout="300"):
+    def gate(  # noqa: PLR0913
+        self,
+        scores=(),
+        results=(),
+        lint_exit=0,
+        score_exit=0,
+        *,
+        dump=None,
+        decision="merge",
+        timeout="300",
+        scope_flags=(),
+    ):
         fixture = {
             "dump": json.dumps({"scores": scores}) if dump is None else dump,
-            "results": None if results is None else "".join(json.dumps(row) + "\n" for row in results),
+            "results": None
+            if results is None
+            else "".join(json.dumps(row) + "\n" for row in results),
             "lint_exit": lint_exit,
             "score_exit": score_exit,
         }
         (self.root / "fixture.json").write_text(json.dumps(fixture))
         return subprocess.run(
             [
-                sys.executable, str(ROOT / "delivery_assurance.py"),
-                "--workspace", str(self.root), "--policy", str(self.policy),
-                "--decision", decision, "--candidate", CANDIDATE,
-                "--environment", ENVIRONMENT, "--log-dir", str(self.logs),
-                "--trudag", str(self.trudag), "--timeout", timeout,
+                sys.executable,
+                str(ROOT / "delivery_assurance.py"),
+                "--workspace",
+                str(self.root),
+                "--policy",
+                str(self.policy),
+                "--decision",
+                decision,
+                "--candidate",
+                CANDIDATE,
+                "--environment",
+                ENVIRONMENT,
+                "--log-dir",
+                str(self.logs),
+                "--trudag",
+                str(self.trudag),
+                "--timeout",
+                timeout,
+                *scope_flags,
             ],
-            capture_output=True, text=True, check=False,
+            capture_output=True,
+            text=True,
+            check=False,
         )
 
     def assert_status(self, result, status):
@@ -105,9 +135,13 @@ class GateTests(unittest.TestCase):
     @unittest.skipUnless(os.name == "posix", "requires POSIX process groups")
     def test_timeout_stops_validator_children(self):
         marker = self.root / "marker"
-        child = f"import time; from pathlib import Path; time.sleep(2); Path({str(marker)!r}).touch()"
-        self.trudag.write_text(f"#!{sys.executable}\nimport subprocess, sys, time\n"
-                              f"subprocess.Popen([sys.executable, '-c', {child!r}])\ntime.sleep(10)\n")
+        child = (
+            f"import time; from pathlib import Path; time.sleep(2); Path({str(marker)!r}).touch()"
+        )
+        self.trudag.write_text(
+            f"#!{sys.executable}\nimport subprocess, sys, time\n"
+            f"subprocess.Popen([sys.executable, '-c', {child!r}])\ntime.sleep(10)\n"
+        )
         result = self.gate(timeout="1")
         self.assert_status(result, 2)
         self.assertIn("exceeded 1s", result.stderr)
@@ -133,9 +167,11 @@ class GateTests(unittest.TestCase):
         )
         self.assert_status(result, 0)
         self.assertEqual(result.stderr, "")
-        run, = self.logs.iterdir()
+        (run,) = self.logs.iterdir()
         self.assertEqual((run / "lint.log").read_text(), "raw lint output\n")
-        self.assertEqual((run / "score.log").read_text(), "raw score output\nraw validator diagnostics\n")
+        self.assertEqual(
+            (run / "score.log").read_text(), "raw score output\nraw validator diagnostics\n"
+        )
         self.assertTrue((run / "scores.json").is_file())
         self.assertTrue((run / "results.jsonl").is_file())
 
@@ -161,11 +197,21 @@ class GateTests(unittest.TestCase):
         self.write_policy("EVAL-001")
         result = self.gate(
             [score("EVAL-001", 0)],
-            [receipt("EVAL-001", "fail", candidate="other-build", environment="other-runner",
-                     fingerprint="sha256:" + "b" * 64)],
+            [
+                receipt(
+                    "EVAL-001",
+                    "fail",
+                    candidate="other-build",
+                    environment="other-runner",
+                    fingerprint="sha256:" + "b" * 64,
+                )
+            ],
         )
         self.assert_status(result, 2)
-        self.assertIn("stale or mismatched evidence scope (candidate, fingerprint, environment)", result.stderr)
+        self.assertIn(
+            "stale or mismatched evidence scope (candidate, fingerprint, environment)",
+            result.stderr,
+        )
 
     def test_incomplete_receipts_and_inconsistent_scores_block(self):
         self.write_policy("EVAL-001")
@@ -174,8 +220,12 @@ class GateTests(unittest.TestCase):
             ([score("EVAL-001", 0)], "incomplete", "evaluation incomplete"),
             ([score("EVAL-001", 0)], "pass", "disagrees with verified pass"),
             ([score("EVAL-001", 1)], "fail", "disagrees with verified fail"),
-            ([score("EVAL-001", True)], "pass", "disagrees with verified pass"),
-            ([score("EVAL-001", 1, "Derived from supporting Statements")], "pass", "expected a direct"),
+            ([score("EVAL-001", value=True)], "pass", "disagrees with verified pass"),
+            (
+                [score("EVAL-001", 1, "Derived from supporting Statements")],
+                "pass",
+                "expected a direct",
+            ),
             ([], "pass", "missing trudag score"),
         ]
         for scores, outcome, message in cases:
@@ -197,11 +247,142 @@ class GateTests(unittest.TestCase):
         self.assert_status(self.gate(), 2)
         self.assertFalse(self.logs.exists())
 
+    def test_versioned_obligation_rejects_stale_evidence(self):
+        ident = "EVAL-001"
+        definition = {
+            "property": "import-atomicity@1",
+            "assumptions": ["atomic-storage@1"],
+            "subject": "importer@1",
+            "verifier": "transaction-test@1",
+            "configuration": FINGERPRINT,
+            "evaluation": FINGERPRINT,
+        }
+        policy = {"version": 2, "decisions": {"merge": {ident: definition}}}
+        self.policy.write_text(json.dumps(policy))
+        scores = [score(ident, 1)]
+        results = [receipt(ident, "pass", fingerprint=obligation_fingerprint(ident, definition))]
+        self.assert_status(self.gate(scores, results), 0)
+        for field in definition:
+            with self.subTest(field=field):
+                update = {
+                    "assumptions": ["atomic-storage@2"],
+                    "configuration": "sha256:" + "f" * 64,
+                    "evaluation": "sha256:" + "f" * 64,
+                }.get(field, "different@2")
+                policy["decisions"]["merge"][ident] = {**definition, field: update}
+                self.policy.write_text(json.dumps(policy))
+                result = self.gate(scores, results)
+                self.assert_status(result, 2)
+                self.assertIn("stale or mismatched evidence scope (fingerprint)", result.stderr)
+
+    def test_invalid_obligation_blocks_before_running_trudag(self):
+        policy = {"version": 2, "decisions": {"merge": {"EVAL-001": {"property": "atomicity@1"}}}}
+        self.policy.write_text(json.dumps(policy))
+        result = self.gate()
+        self.assert_status(result, 2)
+        self.assertIn("invalid verification obligation 'EVAL-001'", result.stderr)
+        self.assertFalse(self.logs.exists())
+
+    def test_verification_scope_requires_the_approved_evidence_kind(self):
+        ident = "EVAL-001"
+        proof = {"kind": "implementation-proof", "obligations": ["rollback"], "assumptions": []}
+        definition = {
+            "property": "import-atomicity@1",
+            "assumptions": [],
+            "subject": "importer@1",
+            "verifier": "proof-verifier@1",
+            "configuration": FINGERPRINT,
+            "evaluation": FINGERPRINT,
+            "verification": proof,
+        }
+        self.policy.write_text(
+            json.dumps({"version": 2, "decisions": {"merge": {ident: definition}}})
+        )
+        fingerprint = obligation_fingerprint(ident, definition)
+        for observed, outcome, status in (
+            (proof, "pass", 0),
+            (proof, "fail", 1),
+            (proof, "incomplete", 2),
+            ({"kind": "bounded-model", "bounds": {"workers": 2}}, "pass", 2),
+            ({**proof, "obligations": []}, "pass", 2),
+        ):
+            with self.subTest(observed=observed, outcome=outcome):
+                result = self.gate(
+                    [score(ident, int(outcome == "pass"))],
+                    [receipt(ident, outcome, fingerprint=fingerprint, verification=observed)],
+                )
+                self.assert_status(result, status)
+
+    def test_verification_scope_shapes(self):
+        for scope, valid in (
+            ({"kind": "test", "test": "test_importer.py::test_rollback"}, True),
+            ({"kind": "test", "test": "  "}, False),
+            ({"kind": "bounded-model", "bounds": {"workers": 2}}, True),
+            ({"kind": "bounded-model", "bounds": {"workers": True}}, False),
+            ({"kind": "unknown"}, False),
+            ([], False),
+        ):
+            with self.subTest(scope=scope):
+                self.assertEqual(valid_verification(scope), valid)
+
+    def test_release_artifact_and_runner_pins_are_required_for_bound_evidence(self):
+        ident = "EVAL-001"
+        self.write_policy(ident)
+        artifact = "sha256:" + "b" * 64
+        runner = "sha256:" + "c" * 64
+        scores = [score(ident, 1)]
+        results = [receipt(ident, "pass", artifact=artifact, runner_digest=runner)]
+        pins = ("--artifact-digest", artifact, "--runner-digest", runner)
+        self.assert_status(self.gate(scores, results, scope_flags=pins), 0)
+        for flags, field in (
+            ((), "artifact, runner_digest"),
+            ((*pins[:2], "--runner-digest", artifact), "runner_digest"),
+            (("--artifact-digest", runner, *pins[2:]), "artifact"),
+            (("--runner-digest", "invalid"), "expected a SHA-256 digest"),
+        ):
+            result = self.gate(scores, results, scope_flags=flags)
+            self.assert_status(result, 2)
+            self.assertIn(field, result.stderr)
+
+    def test_bounded_lease_check_reports_a_real_counterexample(self):
+        ident = "EVAL-001"
+        workers = 2
+        verification = {"kind": "bounded-model", "bounds": {"workers": workers}}
+        definition = {
+            "property": "expired-worker-cannot-commit@1",
+            "assumptions": ["worker-lease-is-granted-once@1"],
+            "subject": "lease-model@1",
+            "verifier": "exhaustive-search@1",
+            "configuration": FINGERPRINT,
+            "evaluation": FINGERPRINT,
+            "verification": verification,
+        }
+        self.policy.write_text(
+            json.dumps({"version": 2, "decisions": {"merge": {ident: definition}}})
+        )
+        fingerprint = obligation_fingerprint(ident, definition)
+        for enforce, expected in ((True, 0), (False, 1)):
+            with self.subTest(enforce=enforce):
+                trace = lease_model.find_counterexample(workers, enforce_lease=enforce)
+                self.assertEqual(trace is None, enforce)
+                observed = "pass" if trace is None else "fail"
+                self.assert_status(
+                    self.gate(
+                        [score(ident, int(trace is None))],
+                        [
+                            receipt(
+                                ident, observed, fingerprint=fingerprint, verification=verification
+                            )
+                        ],
+                    ),
+                    expected,
+                )
+
     def test_strict_lint_nonzero_prevents_scoring(self):
         result = self.gate(lint_exit=2)
         self.assert_status(result, 2)
         self.assertIn("@gate incomplete - trudag manage lint exited 2", result.stderr)
-        run, = self.logs.iterdir()
+        (run,) = self.logs.iterdir()
         self.assertFalse((run / "score.log").exists())
 
     def test_scoring_process_error_overrides_partial_emitted_results(self):

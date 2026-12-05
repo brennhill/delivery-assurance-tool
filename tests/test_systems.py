@@ -1,13 +1,15 @@
 """Verify selection against real Git diffs and count actual gate subprocesses."""
 
 import json
-from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 
 from test_gate import ENVIRONMENT, FINGERPRINT, ROOT, TOOL, receipt, score
+
+from delivery_assurance import obligation_fingerprint
 
 
 class SystemsTests(unittest.TestCase):
@@ -26,27 +28,46 @@ class SystemsTests(unittest.TestCase):
         self.plan = self.root / "plan.json"
         self.definition = {"version": 1, "global_paths": ["shared"], "systems": {}}
         for name, dependencies in (
-            ("billing", []), ("checkout", ["billing"]), ("reports", ["checkout"]), ("media", []),
+            ("billing", []),
+            ("checkout", ["billing"]),
+            ("reports", ["checkout"]),
+            ("media", []),
         ):
             workspace = self.root / name
             workspace.mkdir()
             self.git("init", "-q", cwd=workspace)
             ident = f"{name}-eval"
             policy = workspace / "policy.json"
-            policy.write_text(json.dumps({"version": 1, "decisions": {"merge": {ident: FINGERPRINT}}}))
+            policy.write_text(
+                json.dumps({"version": 1, "decisions": {"merge": {ident: FINGERPRINT}}})
+            )
             self.definition["systems"][name] = {
-                "workspace": name, "policy": f"{name}/policy.json", "decision": "merge",
-                "paths": [f"src/{name}"], "depends_on": dependencies,
+                "workspace": name,
+                "policy": f"{name}/policy.json",
+                "decision": "merge",
+                "paths": [f"src/{name}"],
+                "depends_on": dependencies,
             }
 
     def git(self, *args, cwd=None):
-        return subprocess.run(["git", *args], cwd=cwd or self.repo, check=True,
-                              capture_output=True, text=True).stdout.strip()
+        return subprocess.run(
+            ["git", *args], cwd=cwd or self.repo, check=True, capture_output=True, text=True
+        ).stdout.strip()
 
     def commit(self, message):
         self.git("add", "-A")
-        self.git("-c", "user.name=Test", "-c", "user.email=test@example.invalid",
-                 "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", message)
+        self.git(
+            "-c",
+            "user.name=Test",
+            "-c",
+            "user.email=test@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+            "commit",
+            "--allow-empty",
+            "-qm",
+            message,
+        )
 
     def change(self, path):
         target = self.repo / path
@@ -59,29 +80,57 @@ class SystemsTests(unittest.TestCase):
         for name in self.definition["systems"]:
             ident = f"{name}-eval"
             outcome = (outcomes or {}).get(name, "pass")
-            witness = receipt(ident, outcome, candidate=candidate)
-            fixture = {"dump": json.dumps({"scores": [score(ident, int(outcome == "pass"))]}),
-                       "results": json.dumps(witness) + "\n", "lint_exit": 0, "score_exit": 0}
+            policy = json.loads((self.root / name / "policy.json").read_text())
+            entry = policy["decisions"]["merge"][ident]
+            fingerprint = obligation_fingerprint(ident, entry) if isinstance(entry, dict) else entry
+            witness = receipt(ident, outcome, candidate=candidate, fingerprint=fingerprint)
+            fixture = {
+                "dump": json.dumps({"scores": [score(ident, int(outcome == "pass"))]}),
+                "results": json.dumps(witness) + "\n",
+                "lint_exit": 0,
+                "score_exit": 0,
+            }
             (self.root / name / "fixture.json").write_text(json.dumps(fixture))
         self.plan.write_text(json.dumps(self.definition))
         self.logs = Path(tempfile.mkdtemp(dir=self.root))
         return subprocess.run(
-            [sys.executable, str(ROOT / "delivery_assurance.py"), "systems", "--plan", str(self.plan),
-             "--candidate", candidate, "--environment", ENVIRONMENT, "--trudag", str(self.tool),
-             "--log-dir", str(self.logs), *mode],
-            capture_output=True, text=True, check=False,
+            [
+                sys.executable,
+                str(ROOT / "delivery_assurance.py"),
+                "systems",
+                "--plan",
+                str(self.plan),
+                "--candidate",
+                candidate,
+                "--environment",
+                ENVIRONMENT,
+                "--trudag",
+                str(self.tool),
+                "--log-dir",
+                str(self.logs),
+                *mode,
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
         )
 
     def assert_executed(self, names):
-        run, = self.logs.iterdir()
+        (run,) = self.logs.iterdir()
         selection = json.loads((run / "selection.json").read_text())
         self.assertEqual(selection["systems"], names)
-        self.assertEqual(sorted(path.parent.parent.name for path in run.glob("*/*/score.log")), names)
-        self.assertEqual(sorted(path.parent.parent.name for path in run.glob("*/*/lint.log")), names)
+        self.assertEqual(
+            sorted(path.parent.parent.name for path in run.glob("*/*/score.log")), names
+        )
+        self.assertEqual(
+            sorted(path.parent.parent.name for path in run.glob("*/*/lint.log")), names
+        )
 
     def test_changed_system_and_transitive_consumers_run_independent_graph_is_skipped(self):
         self.change("src/billing/settle.py")
-        result = self.run_gate("--repo", str(self.repo), "--base", self.base, outcomes={"media": "fail"})
+        result = self.run_gate(
+            "--repo", str(self.repo), "--base", self.base, outcomes={"media": "fail"}
+        )
         self.assertEqual((result.returncode, result.stdout, result.stderr), (0, "", ""))
         self.assert_executed(["billing", "checkout", "reports"])
 
@@ -121,6 +170,39 @@ class SystemsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("acyclic", result.stderr)
         self.assertFalse(list(self.logs.iterdir()))
+
+    def write_obligation(self, system, property_ref, assumptions):
+        obligation = {
+            "property": property_ref,
+            "assumptions": assumptions,
+            "subject": f"{system}@1",
+            "verifier": "contract-check@1",
+            "configuration": FINGERPRINT,
+            "evaluation": FINGERPRINT,
+        }
+        policy = {"version": 2, "decisions": {"merge": {f"{system}-eval": obligation}}}
+        (self.root / system / "policy.json").write_text(json.dumps(policy))
+
+    def test_selected_consumer_requires_matching_producer_evidence(self):
+        self.write_obligation(
+            "checkout", "order-atomicity@1", ["system:billing/charge-atomicity@1"]
+        )
+        self.write_obligation("billing", "charge-atomicity@1", [])
+        result = self.run_gate("--system", "checkout")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assert_executed(["billing", "checkout"])
+
+        result = self.run_gate("--system", "checkout", outcomes={"billing": "fail"})
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn("billing/billing-eval contradiction", result.stderr)
+
+        self.write_obligation("billing", "charge-atomicity@2", [])
+        self.change("src/billing/contract.md")
+        result = self.run_gate("--repo", str(self.repo), "--base", self.base)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn("checkout/@gate incomplete", result.stderr)
+        self.assertIn("lacks a required guarantee", result.stderr)
+        self.assert_executed(["billing", "checkout", "reports"])
 
     def test_ordinary_subdirectory_does_not_run_its_parent_graph(self):
         self.definition["systems"]["media"]["workspace"] = "billing/child"
