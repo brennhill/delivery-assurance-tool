@@ -5,10 +5,18 @@ import shlex
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePath
+from types import MappingProxyType
 
 VALIDATOR_GROUP = "trustable.validator.plugins"
-VALIDATOR_NAME = "delivery_assurance"
-VALIDATOR_MODULE = "delivery_assurance.evidence.test_run.test_run_validator"
+# Each validator module TruDAG must load, by entry point name, as pyproject.toml declares them.
+VALIDATORS: Mapping[str, str] = MappingProxyType(
+    {
+        "delivery_assurance": "delivery_assurance.evidence.test_run.test_run_validator",
+        "delivery_assurance_command": (
+            "delivery_assurance.evidence.command_run.command_run_validator"
+        ),
+    }
+)
 INSTALL_FIX = "install delivery-assurance-tool into trudag's environment"
 GRAPH_FILE = ".dotstop.dot"
 _SHELLS = frozenset({"sh", "bash", "dash"})
@@ -55,8 +63,9 @@ def launcher_interpreter(head: str) -> tuple[str, ...] | None:
     return command
 
 
-def has_validator(entry_points: Mapping[str, str]) -> bool:
-    return entry_points.get(VALIDATOR_NAME) == VALIDATOR_MODULE
+def missing_validators(entry_points: Mapping[str, str]) -> list[str]:
+    """Return the validator entry point names that are absent or point at another module."""
+    return [name for name, module in VALIDATORS.items() if entry_points.get(name) != module]
 
 
 def missing_items(required: Iterable[str], present: set[str]) -> list[str]:

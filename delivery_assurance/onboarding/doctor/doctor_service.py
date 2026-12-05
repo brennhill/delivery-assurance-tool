@@ -17,9 +17,8 @@ from delivery_assurance.onboarding.doctor.doctor_domain import (
     GRAPH_FILE,
     INSTALL_FIX,
     VALIDATOR_GROUP,
-    VALIDATOR_NAME,
     CheckResult,
-    has_validator,
+    missing_validators,
     is_item_path,
     launcher_interpreter,
     missing_items,
@@ -108,10 +107,12 @@ def check_validator_plugin(probe: ToolProbe, executable: str) -> CheckResult:
     except GateError as error:
         return problem("validator", f"could not list validator plugins: {error}", INSTALL_FIX)
     command = " ".join(interpreter)
-    if not has_validator(listed):
-        detail = f"{command} does not list the {VALIDATOR_NAME} {VALIDATOR_GROUP} entry point"
+    missing = missing_validators(listed)
+    if missing:
+        names = ", ".join(missing)
+        detail = f"{command} does not list the {names} {VALIDATOR_GROUP} entry point(s)"
         return problem("validator", detail, INSTALL_FIX)
-    return ok("validator", f"{command} sees the {VALIDATOR_NAME} validator")
+    return ok("validator", f"{command} sees the delivery-assurance validators")
 
 
 def check_workspace(workspace: Path) -> CheckResult:

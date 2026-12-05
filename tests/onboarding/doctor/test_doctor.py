@@ -17,9 +17,8 @@ from delivery_assurance.onboarding.doctor import doctor_cli, doctor_service
 from delivery_assurance.onboarding.doctor.doctor_domain import (
     INSTALL_FIX,
     VALIDATOR_GROUP,
-    VALIDATOR_MODULE,
-    VALIDATOR_NAME,
-    has_validator,
+    VALIDATORS,
+    missing_validators,
     is_item_path,
     launcher_interpreter,
 )
@@ -49,7 +48,7 @@ EVALUATION = "EVAL-1"
 class FakeProbe:
     def __init__(self, version="trudag 1.0", entry_points=None, error=None):
         self.version_result = version
-        self.entries = {VALIDATOR_NAME: VALIDATOR_MODULE} if entry_points is None else entry_points
+        self.entries = dict(VALIDATORS) if entry_points is None else entry_points
         self.error = error
         self.interpreters = []
 
@@ -146,16 +145,15 @@ class LauncherTests(unittest.TestCase):
         self.assertIsNone(launcher_interpreter("#!/bin/sh\n'''exec' '/bad \"$0\" \"$@\"\n"))
 
     def test_validator_entry_point_must_name_this_module(self):
-        self.assertTrue(has_validator({VALIDATOR_NAME: VALIDATOR_MODULE, "other": "x"}))
-        self.assertFalse(has_validator({VALIDATOR_NAME: "elsewhere"}))
-        self.assertFalse(has_validator({}))
+        self.assertEqual(missing_validators({**VALIDATORS, "other": "x"}), [])
+        foreign = {**VALIDATORS, "delivery_assurance": "elsewhere"}
+        self.assertEqual(missing_validators(foreign), ["delivery_assurance"])
+        self.assertEqual(missing_validators({}), list(VALIDATORS))
 
     def test_constants_match_the_declared_entry_point(self):
         with (REPOSITORY / "pyproject.toml").open("rb") as stream:
             project = tomllib.load(stream)["project"]
-        self.assertEqual(
-            project["entry-points"][VALIDATOR_GROUP], {VALIDATOR_NAME: VALIDATOR_MODULE}
-        )
+        self.assertEqual(project["entry-points"][VALIDATOR_GROUP], dict(VALIDATORS))
 
     def test_item_paths(self):
         self.assertTrue(is_item_path("tsf/EVAL-1.md"))
@@ -192,7 +190,7 @@ class ValidatorCheckTests(DoctorTestCase):
         self.assertEqual(probe.interpreters, [(("/usr/bin/python3",), VALIDATOR_GROUP)])
 
     def test_missing_or_foreign_entry_point(self):
-        for entries in ({}, {VALIDATOR_NAME: "elsewhere"}):
+        for entries in ({}, {**VALIDATORS, "delivery_assurance_command": "elsewhere"}):
             with self.subTest(entries):
                 result = check_validator_plugin(FakeProbe(entry_points=entries), str(self.trudag))
                 self.assertEqual((result.is_ok, result.fix), (False, INSTALL_FIX))
@@ -513,7 +511,7 @@ class TruDagProbeTests(DoctorTestCase):
 
     def test_entry_points_from_this_interpreter(self):
         listed = TruDagProbe(30).entry_points((sys.executable,), VALIDATOR_GROUP)
-        self.assertEqual(listed.get(VALIDATOR_NAME), VALIDATOR_MODULE)
+        self.assertEqual({name: listed.get(name) for name in VALIDATORS}, dict(VALIDATORS))
 
     def test_unreadable_entry_point_lists(self):
         for output in ("not json", "[]", '{"a": 1}'):

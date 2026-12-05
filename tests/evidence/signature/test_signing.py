@@ -90,7 +90,10 @@ class CoreTests(unittest.TestCase):
         (receipts / "EVAL-001" / "f1").mkdir(parents=True)
         log = receipts / "EVAL-001" / "f1" / "pytest.log"
         log.write_text("1 failed\n")
-        (self.root / "f1.patch").write_text("patch\n")
+        (self.root / "app.py").write_text("x = 1\n")
+        (self.root / "f1.patch").write_text(
+            "--- a/app.py\n+++ b/app.py\n@@ -1 +1 @@\n-x = 1\n+x = 2\n"
+        )
         fault = Fault("f1", patch="f1.patch")
         (receipts / "EVAL-001" / "f1.json").write_text(
             json.dumps(
@@ -101,11 +104,17 @@ class CoreTests(unittest.TestCase):
                     "fault_digest": fault_digest(fault, self.root),
                     "outcome": "detected",
                     "log_digest": file_digest(log),
+                    "patched_files": {"app.py": file_digest(self.root / "app.py")},
                 }
             )
         )
         trust = TrustChecks(
-            {"EVAL-001": Sensitivity("required", (fault,))}, SIGNER, Recorder(), receipts, self.root
+            {"EVAL-001": Sensitivity("required", (fault,))},
+            SIGNER,
+            Recorder(),
+            receipts,
+            self.root,
+            source_root=self.root,
         )
         result = {"verification": {"kind": "test", "test": "t::t"}}
         gaps, faults = trust.gaps("EVAL-001", FINGERPRINT, result, None, passed=False)

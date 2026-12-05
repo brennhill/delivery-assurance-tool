@@ -1,5 +1,6 @@
 """Gate a delivery decision on explicitly required Eclipse TSF evaluations."""
 
+import argparse
 from pathlib import Path
 
 from delivery_assurance.evidence.signature.signature_service import (
@@ -24,18 +25,28 @@ from delivery_assurance.platform.arguments import (
 from delivery_assurance.platform.documents import INCOMPLETE, GateError
 from delivery_assurance.platform.process import Deadline
 
+_OTHER_COMMANDS = """\
+Other commands (each accepts --help):
+  init                                  scaffold a first setup
+  doctor                                diagnose a setup
+  systems                               gate several graphs
+  criteria                              link criteria to tests
+  refresh                               re-emit one criterion after its test changed
+  pytest-evidence [init|sensitivity]    produce pytest evidence
+  evidence run                          produce evidence from any test command
+  fingerprints                          derive policy digests
+  policy-diff                           review weakening policy changes
+  verify-decision                       check a signed decision
+"""
+
 
 def gate_cli_main(argv: list[str]) -> int:
     parser = GateParser(
         prog="delivery-assurance",
         description=__doc__,
         allow_abbrev=False,
-        epilog="Other commands (each accepts --help): init (scaffold a first setup), doctor "
-        "(diagnose a setup), systems (gate several graphs), criteria (link criteria to tests), "
-        "refresh (re-emit one criterion after its test changed), "
-        "pytest-evidence [init|sensitivity] (produce evidence), evidence run (produce evidence "
-        "from any test command), fingerprints (derive policy digests), policy-diff (review "
-        "weakening changes), verify-decision (check a signed decision).",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_OTHER_COMMANDS,
     )
     parser.add_argument("--workspace", required=True, type=Path, help="trusted TSF Git checkout")
     parser.add_argument("--policy", required=True, type=Path, help="trusted versioned policy JSON")
