@@ -7,9 +7,10 @@ from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
-from typing import Protocol, TypedDict, cast
+from typing import NotRequired, Protocol, TypedDict, cast
 
 from delivery_assurance.core import INCOMPLETE, GateError, matches, publish_text, read_json
+from delivery_assurance.fingerprints import load_inputs
 from delivery_assurance.gate import GATE, Diagnostic, GateRequest, GraphScorer, verify_gate
 from delivery_assurance.policy import (
     SYSTEM_ASSUMPTION_PREFIX,
@@ -20,6 +21,7 @@ from delivery_assurance.policy import (
 SYSTEM_ID = re.compile(r"[a-z][a-z0-9-]*")
 COMMIT = re.compile(r"(?:[0-9a-f]{40}|[0-9a-f]{64})")
 FIELDS = {"workspace", "policy", "decision", "paths", "depends_on"}
+OPTIONAL_FIELDS = {"inputs"}
 
 
 class System(TypedDict):
@@ -28,6 +30,7 @@ class System(TypedDict):
     decision: str
     paths: list[str]
     depends_on: list[str]
+    inputs: NotRequired[Path]
 
 
 def prefixes(values: object, label: str) -> list[str]:
@@ -46,13 +49,49 @@ def prefixes(values: object, label: str) -> list[str]:
     return values
 
 
-def load_plan(path: Path) -> tuple[dict[str, System], list[str]]:
+@dataclass(frozen=True)
+class SystemPlan:
+    systems: dict[str, System]
+    global_paths: list[str]
+    require_coverage: bool = False
+
+
+def _load_system(ident: str, system: object, systems: dict[str, object], base: Path) -> None:
+    """Validate one system definition and resolve its paths relative to the plan."""
+    if (
+        not matches(SYSTEM_ID, ident)
+        or not isinstance(system, dict)
+        or system.keys() - OPTIONAL_FIELDS != FIELDS
+    ):
+        raise GateError(f"invalid system definition {ident!r}")
+    if any(
+        not isinstance(system[key], str) or not system[key].strip()
+        for key in ("workspace", "policy", "decision")
+    ):
+        raise GateError(f"{ident} requires workspace, policy and decision")
+    prefixes(system["paths"], f"{ident}.paths")
+    dependencies = system["depends_on"]
+    if not isinstance(dependencies, list) or any(
+        not matches(SYSTEM_ID, other) or other not in systems for other in dependencies
+    ):
+        raise GateError(f"{ident} depends_on must list declared systems")
+    if "inputs" in system and (
+        not isinstance(system["inputs"], str) or not system["inputs"].strip()
+    ):
+        raise GateError(f"{ident} inputs must name an inputs manifest")
+    for key in ("workspace", "policy", "inputs"):
+        if key in system:
+            system[key] = (base / system[key]).resolve()
+
+
+def load_plan(path: Path) -> SystemPlan:
     doc = read_json(path, "system plan")
     if (
         not isinstance(doc, dict)
         or type(doc.get("version")) is not int
         or doc["version"] != 1
-        or set(doc) != {"version", "systems", "global_paths"}
+        or set(doc) - {"require_coverage"} != {"version", "systems", "global_paths"}
+        or not isinstance(doc.get("require_coverage", False), bool)
     ):
         raise GateError("system plan requires version 1, systems and global_paths")
     systems = doc["systems"]
@@ -60,21 +99,7 @@ def load_plan(path: Path) -> tuple[dict[str, System], list[str]]:
         raise GateError("system plan must declare at least one system")
     locations = set()
     for ident, system in sorted(systems.items()):
-        if not matches(SYSTEM_ID, ident) or not isinstance(system, dict) or system.keys() != FIELDS:
-            raise GateError(f"invalid system definition {ident!r}")
-        if any(
-            not isinstance(system[key], str) or not system[key].strip()
-            for key in ("workspace", "policy", "decision")
-        ):
-            raise GateError(f"{ident} requires workspace, policy and decision")
-        prefixes(system["paths"], f"{ident}.paths")
-        dependencies = system["depends_on"]
-        if not isinstance(dependencies, list) or any(
-            not matches(SYSTEM_ID, other) or other not in systems for other in dependencies
-        ):
-            raise GateError(f"{ident} depends_on must list declared systems")
-        for key in ("workspace", "policy"):
-            system[key] = (path.parent / system[key]).resolve()
+        _load_system(ident, system, systems, path.parent)
         if system["workspace"] in locations:
             raise GateError(f"{ident} must use a distinct TSF workspace")
         locations.add(system["workspace"])
@@ -86,7 +111,86 @@ def load_plan(path: Path) -> tuple[dict[str, System], list[str]]:
         raise GateError(
             "system dependencies must be acyclic: " + " -> ".join(exc.args[1])
         ) from None
-    return cast("dict[str, System]", systems), prefixes(doc["global_paths"], "global_paths")
+    return SystemPlan(
+        cast("dict[str, System]", systems),
+        prefixes(doc["global_paths"], "global_paths"),
+        doc.get("require_coverage", False),
+    )
+
+
+def _under(path: str, prefixes: set[str]) -> bool:
+    while path:
+        if path in prefixes:
+            return True
+        path = path.rpartition("/")[0]
+    return False
+
+
+@dataclass(frozen=True)
+class CoverageReport:
+    """Changed paths without an owning system or outside every required evaluation's inputs."""
+
+    unowned: list[str]
+    uncovered: dict[str, list[str]]
+    unassessed: list[str]
+    """Owning systems that declare no inputs manifest, so their coverage is unknown."""
+
+    def as_json(self) -> dict[str, object]:
+        return {
+            "unowned": self.unowned,
+            "uncovered": self.uncovered,
+            "unassessed": self.unassessed,
+        }
+
+
+def covered_paths(system: System, required: set[str], repo: Path) -> set[str]:
+    """Repository-relative declared inputs of the evaluations a system's decision requires."""
+    manifest = load_inputs(system["inputs"])
+    repo = repo.resolve()
+    covered = set()
+    for ident in required & manifest.evaluations.keys():
+        for paths in manifest.evaluations[ident].values():
+            for name in paths:
+                location = (manifest.root / name).resolve()
+                if location.is_relative_to(repo):
+                    covered.add(location.relative_to(repo).as_posix())
+    return covered
+
+
+def coverage(
+    plan: SystemPlan,
+    policies: dict[str, dict[str, EvaluationRequirement]],
+    changes: list[str],
+    repo: Path,
+) -> CoverageReport:
+    owners: defaultdict[str, set[str]] = defaultdict(set)
+    for ident, system in plan.systems.items():
+        for prefix in system["paths"]:
+            owners[prefix].add(ident)
+    always = set(plan.global_paths)
+    unowned, owned_by = [], defaultdict(list)
+    for change in changes:
+        if _under(change, always):
+            continue
+        found = {
+            owner for prefix, names in owners.items() if _under(change, {prefix}) for owner in names
+        }
+        if not found:
+            unowned.append(change)
+        for owner in found:
+            owned_by[owner].append(change)
+    uncovered: dict[str, list[str]] = {}
+    unassessed = []
+    for ident in sorted(owned_by):
+        system = plan.systems[ident]
+        if "inputs" not in system:
+            unassessed.append(ident)
+            continue
+        covered = covered_paths(system, set(policies.get(ident, {})), repo)
+        gaps = [change for change in owned_by[ident] if not _under(change, covered)]
+        if gaps:
+            uncovered[ident] = gaps
+    return CoverageReport(unowned, uncovered, unassessed)
 
 
 def affected(  # noqa: C901
@@ -235,12 +339,34 @@ def select_systems(
     return sorted(systems), "all systems", []
 
 
+def coverage_diagnostics(report: CoverageReport) -> list[Diagnostic]:
+    diagnostics = [
+        Diagnostic(GATE, INCOMPLETE, f"changed path {path} has no owning system")
+        for path in report.unowned
+    ]
+    for ident, paths in sorted(report.uncovered.items()):
+        diagnostics.extend(
+            Diagnostic(
+                f"{ident}/{GATE}",
+                INCOMPLETE,
+                f"changed path {path} is outside every required evaluation's declared inputs",
+            )
+            for path in paths
+        )
+    diagnostics.extend(
+        Diagnostic(f"{ident}/{GATE}", INCOMPLETE, "declare an inputs manifest to assess coverage")
+        for ident in report.unassessed
+    )
+    return diagnostics
+
+
 def verify_systems(
     request: SystemsRequest, source: SourceControl, scorer: GraphScorer
 ) -> SystemsResult:
     """Select systems, record the selection, and run the gate for each selected graph."""
     try:
-        systems, global_paths = load_plan(request.plan)
+        system_plan = load_plan(request.plan)
+        systems, global_paths = system_plan.systems, system_plan.global_paths
         request.log_dir.mkdir(parents=True, exist_ok=True)
         run_dir = Path(tempfile.mkdtemp(prefix="systems-", dir=request.log_dir))
         selected, reason, changes = select_systems(request, systems, global_paths, source, run_dir)
@@ -261,10 +387,16 @@ def verify_systems(
             )
             + "\n",
         )
+        gaps = []
+        if request.base is not None and request.repo is not None:
+            report = coverage(system_plan, plan.policies, changes, request.repo)
+            publish_text(run_dir / "coverage.json", json.dumps(report.as_json(), indent=2) + "\n")
+            if system_plan.require_coverage:
+                gaps = coverage_diagnostics(report)
     except (GateError, OSError, RuntimeError, ValueError) as exc:
         return SystemsResult([Diagnostic(GATE, INCOMPLETE, str(exc))])
 
-    diagnostics = [
+    diagnostics = gaps + [
         Diagnostic(f"{ident}/{GATE}", INCOMPLETE, message)
         for ident, messages in sorted(plan.findings.items())
         for message in messages

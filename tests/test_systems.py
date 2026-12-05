@@ -12,7 +12,7 @@ from test_gate import ENVIRONMENT, FINGERPRINT, TOOL, receipt, score
 from delivery_assurance import obligation_fingerprint
 
 
-class SystemsTests(unittest.TestCase):
+class SystemsCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -127,6 +127,8 @@ class SystemsTests(unittest.TestCase):
             sorted(path.parent.parent.name for path in run.glob("*/*/lint.log")), names
         )
 
+
+class SystemsTests(SystemsCase):
     def test_changed_system_and_transitive_consumers_run_independent_graph_is_skipped(self):
         self.change("src/billing/settle.py")
         result = self.run_gate(
@@ -212,3 +214,62 @@ class SystemsTests(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn("independent TSF Git root", result.stderr)
         self.assertFalse(list(self.logs.glob("**/lint.log")))
+
+
+class CoverageTests(SystemsCase):
+    """Affected runs record changed paths that no guarantee covers; plans may require coverage."""
+
+    def declare_inputs(self, name, paths):
+        manifest = self.root / name / "inputs.json"
+        evaluations = {f"{name}-eval": {"fingerprint": paths}} if paths else {}
+        manifest.write_text(
+            json.dumps({"version": 1, "root": "../application", "evaluations": evaluations})
+        )
+        self.definition["systems"][name]["inputs"] = f"{name}/inputs.json"
+        for path in paths:
+            target = self.repo / path
+            if not target.suffix:
+                target = target / "keep.txt"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("covered\n")
+        self.commit(f"inputs {name}")
+        self.base = self.git("rev-parse", "HEAD")
+
+    def coverage_report(self):
+        (run,) = self.logs.iterdir()
+        return json.loads((run / "coverage.json").read_text())
+
+    def test_records_gaps_without_changing_a_passing_decision(self):
+        self.declare_inputs("billing", ["src/billing/settle.py"])
+        self.change("src/billing/settle.py")
+        self.change("src/billing/refund.py")
+        self.change("src/checkout/cart.py")
+        result = self.run_gate("--repo", str(self.repo), "--base", self.base)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
+        self.assertEqual(
+            self.coverage_report(),
+            {
+                "unowned": [],
+                "uncovered": {"billing": ["src/billing/refund.py"]},
+                "unassessed": ["checkout"],
+            },
+        )
+
+    def test_plan_can_require_coverage(self):
+        self.declare_inputs("billing", ["src/billing/settle.py"])
+        self.declare_inputs("checkout", ["src/checkout"])
+        self.definition["require_coverage"] = True
+        self.change("src/checkout/cart.py")
+        self.assertEqual(self.run_gate("--repo", str(self.repo), "--base", self.base).returncode, 0)
+        self.change("src/billing/refund.py")
+        self.change("docs/notes.md")
+        result = self.run_gate("--repo", str(self.repo), "--base", self.base)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(
+            "@gate incomplete - changed path docs/notes.md has no owning system", result.stderr
+        )
+        self.assertIn(
+            "billing/@gate incomplete - changed path src/billing/refund.py is outside",
+            result.stderr,
+        )
+        self.assertNotIn("checkout/@gate", result.stderr)

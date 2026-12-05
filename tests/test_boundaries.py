@@ -174,7 +174,8 @@ class SystemsBoundaryTests(Workspace):
                 load_plan(self.plan(**overrides))
 
     def test_selection_reasons_and_errors(self):
-        systems, global_paths = load_plan(self.plan(global_paths=["shared"]))
+        loaded = load_plan(self.plan(global_paths=["shared"]))
+        systems, global_paths = loaded.systems, loaded.global_paths
         self.assertEqual(affected(systems, global_paths, []), (["a"], "empty diff"))
         self.assertEqual(affected(systems, global_paths, ["docs/x"])[1], "unmapped path changed")
         self.assertEqual(affected(systems, global_paths, ["shared/x"])[1], "global path changed")
