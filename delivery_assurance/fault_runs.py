@@ -77,8 +77,8 @@ def _run_fault(  # noqa: PLR0913, PLR0917
 
 def produce_receipts(
     run: SensitivityRun, runner: Runner, workspace: FaultWorkspace, run_test: TestRunner
-) -> Path:
-    """Run every declared fault for one evaluation and publish one receipt per fault."""
+) -> tuple[Path, dict[str, str]]:
+    """Run every declared fault, publish one receipt per fault, and return each outcome."""
     requirement = required_evaluations(run.policy, run.decision).get(run.evaluation)
     if requirement is None:
         raise GateError(f"{run.decision} does not require {run.evaluation!r}")
@@ -102,6 +102,7 @@ def produce_receipts(
         observed = "it failed" if outcome == DETECTED else (detail or "it did not complete")
         raise GateError(f"{run.test} must pass without a fault first: {observed}")
     target = run.output / run.evaluation
+    outcomes = {}
     for fault in sensitivity.faults:
         directory = target / fault.id
         directory.mkdir(parents=True, exist_ok=True)
@@ -118,4 +119,5 @@ def produce_receipts(
             "log_digest": file_digest(directory / "pytest.log"),
         }
         publish_text(target / f"{fault.id}.json", json.dumps(receipt, indent=2) + "\n")
-    return target
+        outcomes[fault.id] = outcome
+    return target, outcomes

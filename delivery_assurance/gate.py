@@ -5,6 +5,7 @@ import tempfile
 from collections import defaultdict
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 from typing import Any, Protocol, cast
 
@@ -18,6 +19,7 @@ from delivery_assurance.core import (
     parse_json,
     read_json,
 )
+from delivery_assurance.inputs import file_digest
 from delivery_assurance.policy import (
     EvaluationRequirement,
     Sensitivity,
@@ -300,6 +302,8 @@ def verify_gate(
             scores[ident], results[ident], evidence_scope(request, requirement)
         )
         if status:
+            if "missing validator result" in message and log is not None:
+                message += _validator_hint(log)
             diagnostics.append(Diagnostic(ident, status, message, log, evidence))
         elif len(results[ident]) == 1:
             evidence = cast("str", results[ident][0].get("evidence"))
@@ -327,8 +331,36 @@ def verify_gate(
     return result
 
 
+LOG_TAIL_BYTES = 64 * 1024
+
+
+def _validator_hint(log: Path) -> str:
+    """Quote the last error line of the scoring log, the usual reason a result is missing."""
+    try:
+        with log.open("rb") as stream:
+            stream.seek(max(0, log.stat().st_size - LOG_TAIL_BYTES))
+            tail = stream.read().decode("utf-8", "replace").splitlines()
+    except OSError:
+        return ""
+    errors = [line.strip() for line in tail if "error" in line.lower() and line.strip()]
+    return f" (last scoring error: {errors[-1][:300]})" if errors else ""
+
+
+def _tool_version() -> str:
+    try:
+        return version("delivery-assurance-tool")
+    except PackageNotFoundError:
+        return "unknown"
+
+
 def gate_summary(request: GateRequest, result: GateResult) -> dict[str, Any]:
+    try:
+        policy_digest: str | None = file_digest(request.policy)
+    except OSError:
+        policy_digest = None
     return {
+        "tool_version": _tool_version(),
+        "policy_digest": policy_digest,
         "decision": request.decision,
         "result": decision_result(result.status),
         "candidate": request.candidate,

@@ -23,8 +23,9 @@ def main(argv: list[str]) -> int:
         prog="delivery-assurance",
         description=__doc__,
         allow_abbrev=False,
-        epilog="Use 'delivery-assurance systems --help' to verify independent application graphs and "
-        "'delivery-assurance criteria --help' to link requirement criteria to tests.",
+        epilog="Other commands (each accepts --help): systems (gate several graphs), criteria "
+        "(link criteria to tests), pytest-evidence [init|sensitivity] (produce evidence), "
+        "fingerprints (derive policy digests), policy-diff (review weakening changes).",
     )
     parser.add_argument("--workspace", required=True, type=Path, help="trusted TSF Git checkout")
     parser.add_argument("--policy", required=True, type=Path, help="trusted versioned policy JSON")

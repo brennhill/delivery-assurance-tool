@@ -13,6 +13,23 @@ from delivery_assurance.inputs import file_digest
 yaml: typing.TypeAlias = str | int | float | bool | list["yaml"] | dict[str, "yaml"]  # noqa: PYI042
 
 
+def run_directory(evidence_dir: pathlib.Path, ident: str) -> pathlib.Path:
+    """Return the producer run directory holding ``ident``'s evidence.
+
+    The variable may name one producer run, or the ``--output`` parent of several runs so that
+    one gate run can verify several pytest evaluations. A parent must hold exactly one run for
+    each evaluation, so an older run can never be picked over a newer one.
+    """
+    if (evidence_dir / f"{ident}.json").is_file():
+        return evidence_dir
+    runs = sorted(path.parent for path in evidence_dir.glob(f"*/{ident}.json"))
+    if len(runs) > 1:
+        raise core.GateError(f"{evidence_dir} holds {len(runs)} pytest runs for {ident}")
+    if not runs:
+        raise core.GateError(f"{evidence_dir} holds no pytest evidence for {ident}")
+    return runs[0]
+
+
 def pytest_evidence(configuration: dict[str, yaml]) -> tuple[float, list[Exception | Warning]]:
     try:
         evidence_dir = os.environ.get(evidence.EVIDENCE_DIR)
@@ -23,7 +40,7 @@ def pytest_evidence(configuration: dict[str, yaml]) -> tuple[float, list[Excepti
         ident = configuration.get("id")
         if not isinstance(ident, str) or not core.matches(core.STABLE_ID, ident):
             raise core.GateError("invalid pytest evaluation ID")
-        directory = pathlib.Path(evidence_dir).resolve()
+        directory = run_directory(pathlib.Path(evidence_dir).resolve(), ident)
         receipt_path = directory / f"{ident}.json"
         receipt = core.read_json(
             receipt_path, "protected pytest evidence", max_bytes=evidence.MAX_RECORD_BYTES

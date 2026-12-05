@@ -18,6 +18,7 @@ from delivery_assurance.pytest_evidence import (
     initialize_runner,
     produce,
 )
+from delivery_assurance.sensitivity import DETECTED
 
 
 def init_main(argv: list[str]) -> int:
@@ -79,7 +80,7 @@ def sensitivity_main(argv: list[str]) -> int:
     args = parser.parse_args(argv)
     deadline = Deadline(args.deadline)
     try:
-        directory = produce_receipts(
+        directory, outcomes = produce_receipts(
             SensitivityRun(
                 args.root.resolve(),
                 args.policy.absolute(),
@@ -98,7 +99,12 @@ def sensitivity_main(argv: list[str]) -> int:
         print(f"delivery-assurance pytest-evidence sensitivity: {error}", file=sys.stderr)
         return 2
     print(directory)  # Pass the parent directory to the gate as --sensitivity-receipts.
-    return 0
+    for fault, outcome in sorted(outcomes.items()):
+        if outcome != DETECTED:
+            print(f"{args.evaluation}/{fault} {outcome}", file=sys.stderr)
+    if "undetected" in outcomes.values():
+        return 1
+    return 2 if any(outcome != DETECTED for outcome in outcomes.values()) else 0
 
 
 def main(argv: list[str]) -> int:

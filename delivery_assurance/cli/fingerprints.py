@@ -38,6 +38,12 @@ def main(argv: list[str]) -> int:
             f"{ident} note - no declared inputs; its fingerprint is maintained by hand",
             file=sys.stderr,
         )
+    for ident in report.generated:
+        print(
+            f"{ident} note - generated from a criterion; refresh it with "
+            "'criteria --emit-tsf DIR --policy POLICY'",
+            file=sys.stderr,
+        )
     for ident in report.unused:
         print(f"{ident} unused - declared inputs but no decision requires it", file=sys.stderr)
     return 1 if (report.stale and not args.write) or report.unused else 0

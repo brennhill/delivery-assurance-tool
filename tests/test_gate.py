@@ -32,7 +32,7 @@ if command[:2] == ["manage", "lint"]:
     sys.exit(fixture["lint_exit"])
 assert command[:3] == ["score", "--validate", "--dump"]
 print("raw score output", flush=True)
-print("raw validator diagnostics", file=sys.stderr)
+print(fixture.get("stderr", "raw validator diagnostics"), file=sys.stderr)
 dump = fixture["dump"]
 if dump is not None:
     Path(command[3]).write_text(dump)
@@ -86,6 +86,7 @@ class GateCase(unittest.TestCase):
         decision="merge",
         timeout="300",
         scope_flags=(),
+        stderr=None,
     ):
         fixture = {
             "dump": json.dumps({"scores": scores}) if dump is None else dump,
@@ -95,6 +96,8 @@ class GateCase(unittest.TestCase):
             "lint_exit": lint_exit,
             "score_exit": score_exit,
         }
+        if stderr is not None:
+            fixture["stderr"] = stderr
         (self.root / "fixture.json").write_text(json.dumps(fixture))
         return subprocess.run(
             [
@@ -398,6 +401,29 @@ class GateTests(GateCase):
         result = self.gate(dump='{"scores": [{"id":"EVAL-001","score":NaN}]}')
         self.assert_status(result, 2)
         self.assertIn("invalid JSON in trudag score dump", result.stderr)
+
+    def test_missing_result_quotes_the_last_scoring_error(self):
+        self.write_policy("EVAL-001")
+        result = self.gate(
+            [score("EVAL-001", 0)],
+            [],
+            stderr="ERROR: Cannot find a validator function for type pytest_evidence",
+        )
+        self.assert_status(result, 2)
+        self.assertIn(
+            "missing validator result (last scoring error: ERROR: Cannot find a validator",
+            result.stderr,
+        )
+
+    def test_unknown_command_is_named(self):
+        result = subprocess.run(
+            [sys.executable, "-m", "delivery_assurance", "polcy-diff"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("unknown command 'polcy-diff'", result.stderr)
 
     def test_each_run_uses_a_fresh_result_path(self):
         self.write_policy("EVAL-001")

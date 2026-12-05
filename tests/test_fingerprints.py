@@ -106,6 +106,19 @@ class FingerprintTests(unittest.TestCase):
         )
         self.assertEqual(self.run_tool(), (0, ""))
 
+    def test_generated_criteria_evaluations_are_left_to_the_generator(self):
+        self.write(self.policy, {"version": 1, "decisions": {"merge": {"CRITEVAL-A_SC1": STALE}}})
+        self.write(
+            self.inputs,
+            {"version": 1, "evaluations": {"CRITEVAL-A_SC1": {"fingerprint": ["checks"]}}},
+        )
+        status, stderr = self.run_tool("--write")
+        self.assertEqual(status, 0)
+        self.assertIn("merge/CRITEVAL-A_SC1 note - generated from a criterion", stderr)
+        self.assertEqual(
+            json.loads(self.policy.read_text())["decisions"]["merge"]["CRITEVAL-A_SC1"], STALE
+        )
+
     def test_unused_declarations_fail(self):
         self.write(self.policy, {"version": 1, "decisions": {"merge": {"E": STALE}}})
         self.write(

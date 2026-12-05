@@ -86,6 +86,13 @@ def resolve_executable(name: str) -> str:
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv[1:] if argv is None else argv
     command = argv[0] if argv and argv[0] in COMMANDS else None
+    if command is None and argv and not argv[0].startswith("-"):
+        print(
+            f"delivery-assurance: unknown command {argv[0]!r}; "
+            f"use one of {', '.join(COMMANDS)} or gate options (see --help)",
+            file=sys.stderr,
+        )
+        return INCOMPLETE
     if command == "systems":
         from delivery_assurance.cli.systems import main as command_main  # noqa: PLC0415
     elif command == "criteria":

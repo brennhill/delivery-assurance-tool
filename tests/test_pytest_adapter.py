@@ -222,6 +222,19 @@ class PytestEvidenceTests(unittest.TestCase):
             self.assertEqual(score, 0)
             self.assertIn("log digest", str(issues[0]))
 
+    def test_validator_reads_one_run_per_evaluation_from_the_output_parent(self):
+        self.test.write_text("import pytest\n" + MARKED + "    pass\n")
+        self.run_evaluation()
+        with patch.dict(os.environ, {EVIDENCE_DIR: str(self.output)}):
+            self.assertEqual(pytest_evidence({"id": IDENT, "tests": [NODE]}), (1.0, []))
+            score, issues = pytest_evidence({"id": "CRITEVAL-OTHER_SC1", "tests": [NODE]})
+            self.assertEqual(score, 0)
+            self.assertIn("holds no pytest evidence", str(issues[0]))
+            self.run_evaluation()
+            score, issues = pytest_evidence({"id": IDENT, "tests": [NODE]})
+            self.assertEqual(score, 0)
+            self.assertIn("holds 2 pytest runs", str(issues[0]))
+
     def test_worker_requires_one_complete_pytest_call(self):
         for statuses, exit_code, assertion, expected in (
             (("passed", "passed", "passed"), 0, False, "pass"),

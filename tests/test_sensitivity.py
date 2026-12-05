@@ -166,6 +166,11 @@ class ReceiptTests(unittest.TestCase):
             self.assertEqual(main(command), 0, stderr.getvalue())
         self.assertEqual(stdout.getvalue().strip(), str((self.receipts / IDENT).resolve()))
         self.assertEqual(self.statuses(), {"env-fault": "detected"})
+        cosmetic = SOURCE.replace("import os\n", "import os  # same behavior\n")
+        self.write_policy([self.write_patch("cosmetic.patch", "src/app.py", SOURCE, cosmetic)])
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(stderr):
+            self.assertEqual(main(command), 1)
+        self.assertIn(f"{IDENT}/cosmetic undetected", stderr.getvalue())
         unknown = [("OTHER-EVAL" if part == IDENT else part) for part in command]
         with contextlib.redirect_stderr(stderr):
             self.assertEqual(main(unknown), 2)

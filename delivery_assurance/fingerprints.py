@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from delivery_assurance.core import STABLE_ID, GateError, matches, read_json
+from delivery_assurance.criteria import EVAL_PREFIX
 from delivery_assurance.inputs import input_digest
 from delivery_assurance.policy import OBLIGATION_POLICY_VERSION, render_policy
 
@@ -46,6 +47,8 @@ class FingerprintReport:
     """Required evaluations whose inputs the manifest does not declare."""
     unused: list[str] = field(default_factory=list)
     """Declared evaluations that no decision requires."""
+    generated: list[str] = field(default_factory=list)
+    """Generated criteria evaluations, fingerprinted by ``criteria --emit-tsf --policy``."""
     refreshed_policy: str = ""
 
 
@@ -128,6 +131,9 @@ def check_fingerprints(policy_path: Path, manifest: InputsManifest) -> Fingerpri
     for decision, entries in sorted(decisions.items()):
         for ident in sorted(entries):
             required.add(ident)
+            if ident.startswith(f"{EVAL_PREFIX}-"):
+                report.generated.append(f"{decision}/{ident}")
+                continue
             if ident not in manifest.evaluations:
                 report.undeclared.append(f"{decision}/{ident}")
                 continue
