@@ -17,7 +17,7 @@ The wrapper supports Python 3.11+ and uses PyYAML for strict Outcome Contract au
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.3.1'
+python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.4.0'
 python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb1953b568445ca246d2932c073b0b70f934'
 ```
 
