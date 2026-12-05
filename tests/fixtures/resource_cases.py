@@ -1,6 +1,7 @@
 """Native resource qualification fixture copied into an isolated candidate checkout."""
 import json
 from pathlib import Path
+import sqlite3
 import threading
 import time
 import tracemalloc
@@ -103,8 +104,12 @@ def test_capacity(admission, budgets):
 
 
 @pytest.fixture
-def response(request, budgets):
-    """A read while a real permit is occupied; faulty read waits on that permit."""
+def response(request, budgets, tmp_path):
+    """Read actual durable unrelated state while rendering occupies capacity."""
+    database = tmp_path / 'health.db'
+    with sqlite3.connect(database) as connection:
+        connection.execute('CREATE TABLE health (version INTEGER, state TEXT)')
+        connection.execute("INSERT INTO health VALUES (7, 'ready')")
     permit = threading.Semaphore(1)
     active = threading.Event()
     finish = threading.Event()
@@ -114,14 +119,25 @@ def response(request, budgets):
             active.set()
             finish.wait(5)
 
+    def read_health():
+        # Deliberately broken endpoint shares the busy render admission guard.
+        if request.param:
+            acquired = permit.acquire(timeout=budgets['responsiveness']['max_elapsed_ms'] / 1000 + 0.1)
+            if not acquired:
+                return None
+        try:
+            with sqlite3.connect(database) as connection:
+                return connection.execute('SELECT version, state FROM health').fetchone()
+        finally:
+            if request.param:
+                permit.release()
+
     worker = threading.Thread(target=render)
     worker.start()
     try:
         assert active.wait(5)
         began = time.monotonic()
-        if request.param:
-            permit.acquire(timeout=budgets['responsiveness']['max_elapsed_ms'] / 1000 + 0.1)
-        result = 'ok'
+        result = read_health()
         yield result, (time.monotonic() - began) * 1000
     finally:
         finish.set()
@@ -132,7 +148,7 @@ def response(request, budgets):
 @pytest.mark.criterion("orders.SC1")
 @pytest.mark.parametrize('response', [False, True], ids=['correct', 'wrong'], indirect=True)
 def test_responsive(response, budgets):
-    assert response[0] == 'ok' and response[1] <= budgets['responsiveness']['max_elapsed_ms']
+    assert response[0] == (7, 'ready') and response[1] <= budgets['responsiveness']['max_elapsed_ms']
 
 
 @pytest.fixture
