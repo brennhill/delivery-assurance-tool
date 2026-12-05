@@ -18,9 +18,9 @@ from delivery_assurance.onboarding.doctor.doctor_domain import (
     INSTALL_FIX,
     VALIDATOR_GROUP,
     VALIDATORS,
-    missing_validators,
     is_item_path,
     launcher_interpreter,
+    missing_validators,
 )
 from delivery_assurance.onboarding.doctor.doctor_service import (
     DoctorRequest,

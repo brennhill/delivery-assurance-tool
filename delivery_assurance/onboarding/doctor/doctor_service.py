@@ -18,10 +18,10 @@ from delivery_assurance.onboarding.doctor.doctor_domain import (
     INSTALL_FIX,
     VALIDATOR_GROUP,
     CheckResult,
-    missing_validators,
     is_item_path,
     launcher_interpreter,
     missing_items,
+    missing_validators,
     ok,
     problem,
 )

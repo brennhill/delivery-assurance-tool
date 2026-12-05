@@ -108,7 +108,7 @@ This walkthrough follows one guarantee from a requirement to a blocking CI job. 
 7. **Watch it block.** Break the rollback and rerun: the gate exits 1 and names `CRITEVAL-IMPORTER_SC1`. Skip the test or edit it without refreshing the policy, and the gate exits 2. Open `$LOGS/run-*/summary.md` to see what the decision rested on.
 
 8. **Lock it in.** Add these to CI:
-   - `criteria --emit-tsf "$WORKSPACE" --policy assurance/policy.json`, so editing the criterion or its test changes the generated fingerprint and old evidence goes stale. Use `fingerprints --inputs` for hand-written evaluations.
+   - `criteria --emit-tsf "$WORKSPACE" --policy assurance/policy.json`, so editing a criterion or its linked tests changes the generated fingerprint and old evidence goes stale. This refreshes `criterion_evidence` entries only. An evaluation registered with `--from-test` keeps its policy entry until you run `refresh` for that criterion (see the next section). Use `fingerprints --inputs` for hand-written evaluations.
    - `policy-diff --base`, so removing the guarantee or narrowing its harness needs a recorded approval.
 
    Then declare a fault the test must catch. See [Prove that a required check can fail](#prove-that-a-required-check-can-fail).
@@ -776,4 +776,4 @@ Ruff enables all stable rule families with exceptions documented in `pyproject.t
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
 
-Last checked at: 2026-12-05T22:38:59Z
+Last checked at: 2026-12-05T22:45:03Z
