@@ -268,6 +268,22 @@ proof dependencies, definition files and operation anchors. The controller can u
 full-inventory completion; pre-release/full decision aggregation requires the fully
 admitted inventory. Changes to catalog/contract/proof declarations select all owners.
 
+### Significant asynchronous operations
+
+A protected inventory and approved owner contract must classify significant asynchronous
+operations with `significance: [asynchronous, ...]`; the protected inventory's
+`asynchronous_operations` list independently must match. They must include `concurrency` in the
+existing Outcome Contract (not another manifest). See the [concurrency contract definition](docs/OUTCOME-CONTRACTS-PROPOSAL.md#significant-asynchronous-operation-invariants).
+The admission validator requires lifecycle and typed identity/metadata declarations, actual-use
+validation, atomic conditional publication where applicable, explicit applicability of boundary
+roles, independent race clauses with verified native positive and negative controls, and a
+replay/recovery clause. The existing contract lock and leaf fingerprints include these rules.
+A change to the approved declaration requires renewed approval. A synchronous operation does not
+need this section. Static declaration admission is not proof of runtime correctness: the controller
+must discover and review the actual boundary inventory and ensure the approved native tests pause,
+mutate and resume the real persistence path, and verify the resulting state. The native evidence
+verifier rejects missing control, wrong candidate or a counterexample accepted by the oracle.
+
 ### Exact native tests and protected receipts
 
 `delivery_assurance_outcome_native` adds one concrete `native-test-v1` adapter for
