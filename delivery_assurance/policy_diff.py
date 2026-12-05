@@ -172,6 +172,17 @@ def _diff_sensitivity(diff: PolicyDiff, before: Any, after: Any) -> None:
             diff.add(ChangeKind.WEAKENING, f"change faults {ident}")
 
 
+def _diff_signing(diff: PolicyDiff, before: Any, after: Any) -> None:
+    if before == after:
+        return
+    if before is None:
+        diff.add(ChangeKind.STRENGTHENING, "require signing")
+    elif after is None:
+        diff.add(ChangeKind.WEAKENING, "stop requiring signing")
+    else:
+        diff.add(ChangeKind.WEAKENING, "change signing identity")
+
+
 def _approvals(policy: dict[str, Any], base_dir: Path, diff: PolicyDiff) -> set[str]:
     approved: set[str] = set()
     records = policy.get("approvals", [])
@@ -214,7 +225,8 @@ def diff_policies(before: object, after: object, base_dir: Path) -> PolicyDiff:
                 raise GateError("policy decisions must map decision names to evaluations")
         _diff_decisions(diff, before, after)
     _diff_sensitivity(diff, before.get("sensitivity"), after.get("sensitivity"))
-    handled = {"version", "decisions", "sensitivity"} | IGNORED_KEYS
+    _diff_signing(diff, before.get("signing"), after.get("signing"))
+    handled = {"version", "decisions", "sensitivity", "signing"} | IGNORED_KEYS
     for key in sorted((set(before) | set(after)) - handled):
         if before and before.get(key) != after.get(key):
             diff.add(ChangeKind.WEAKENING, f"change policy {key}")

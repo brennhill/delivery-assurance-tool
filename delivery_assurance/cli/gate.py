@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from delivery_assurance.adapters.process import Deadline
+from delivery_assurance.adapters.sigstore import SigstoreVerifier
 from delivery_assurance.adapters.trudag import TruDagScorer
 from delivery_assurance.cli import (
     GateParser,
@@ -72,6 +73,7 @@ def main(argv: list[str]) -> int:
             sensitivity_receipts=args.sensitivity_receipts,
         ),
         TruDagScorer(executable, args.timeout, Deadline(args.deadline)),
+        attestations=SigstoreVerifier(),
     )
     report_all(result.diagnostics)
     return result.status

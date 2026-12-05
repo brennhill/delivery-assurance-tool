@@ -175,6 +175,37 @@ Only a completed assertion failure counts as detection. A pass is recorded as un
 
 Pass `--sensitivity-receipts "$PROTECTED/sensitivity"` to the gate. For `systems`, pass a directory with one subdirectory per system. A missing, stale, tampered, or undetected receipt for a `required` evaluation makes the decision incomplete (exit 2). An `advisory` gap appears only in the reviewer summary. Lowering a level or removing a fault is a weakening change for `policy-diff`.
 
+### Require signed evidence
+
+The gate trusts evidence records in a protected directory. To also authenticate who produced them, require a Sigstore signature from your CI identity:
+
+```json
+"signing": {
+  "identity": "https://ci.example.com/org/app/workflows/assurance@refs/heads/main",
+  "issuer": "https://token.actions.githubusercontent.com"
+}
+```
+
+Install the optional verifier with `pip install 'delivery-assurance-tool[sigstore]'`. The core install adds no dependency. Sign each evidence record in CI, writing the bundle beside it as `<record>.sigstore.json`:
+
+```sh
+sigstore sign --bundle "$RECORD.sigstore.json" "$RECORD"
+# or, as an in-toto attestation whose subject is the record:
+sigstore attest --predicate predicate.json --predicate-type https://example.com/delivery-assurance/v1 \
+  --bundle "$RECORD.sigstore.json" "$RECORD"
+```
+
+When the policy declares `signing`, each passing evaluation is incomplete (exit 2) if any of these hold:
+
+- its evidence pointer is not a local file;
+- the bundle is missing;
+- the verifier is not installed;
+- the certificate identity or issuer differs;
+- the signature or transparency-log entry does not verify;
+- an attestation does not name the record's SHA-256 digest as a subject.
+
+Verification uses the Sigstore public-good trust root. Adding `signing` is a strengthening change for `policy-diff`. Removing it or changing the identity is a weakening change.
+
 ### Review weakening policy changes
 
 Removing a required evaluation makes the gate easier to pass, and so does loosening its scope. `policy-diff` classifies every change against a baseline:

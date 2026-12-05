@@ -25,6 +25,7 @@ from delivery_assurance.policy import (
     EvaluationRequirement,
     required_evaluations,
 )
+from delivery_assurance.signing import AttestationVerifier
 from delivery_assurance.summary import decision_result, write_summary
 
 SYSTEM_ID = re.compile(r"[a-z][a-z0-9-]*")
@@ -372,7 +373,10 @@ def coverage_diagnostics(report: CoverageReport) -> list[Diagnostic]:
 
 
 def verify_systems(
-    request: SystemsRequest, source: SourceControl, scorer: GraphScorer
+    request: SystemsRequest,
+    source: SourceControl,
+    scorer: GraphScorer,
+    attestations: AttestationVerifier | None = None,
 ) -> SystemsResult:
     """Select systems, record the selection, and run the gate for each selected graph."""
     try:
@@ -446,6 +450,7 @@ def verify_systems(
             gate_request,
             scorer,
             plan.policies[ident],
+            attestations,
         )
         diagnostics.extend(item.scoped(ident) for item in result.diagnostics)
         summaries[ident] = gate_summary(gate_request, result)

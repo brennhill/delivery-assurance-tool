@@ -4,6 +4,7 @@ from pathlib import Path
 
 from delivery_assurance.adapters.git import GitCli
 from delivery_assurance.adapters.process import Deadline
+from delivery_assurance.adapters.sigstore import SigstoreVerifier
 from delivery_assurance.adapters.trudag import TruDagScorer
 from delivery_assurance.cli import (
     GateParser,
@@ -71,6 +72,7 @@ def main(argv: list[str]) -> int:
         ),
         GitCli(args.timeout, deadline),
         TruDagScorer(executable, args.timeout, deadline),
+        SigstoreVerifier(),
     )
     report_all(result.diagnostics)
     return result.status

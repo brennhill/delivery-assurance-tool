@@ -227,3 +227,26 @@ def fault_digest(fault: Fault, policy_dir: Path) -> str:
             raise GateError(f"could not read fault patch {fault.patch!r}") from None
     encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
     return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+@dataclass(frozen=True)
+class SignerIdentity:
+    """The certificate identity and OIDC issuer that must have signed each evidence record."""
+
+    identity: str
+    issuer: str
+
+
+def load_signing(path: Path) -> SignerIdentity | None:
+    """Read the policy's optional top-level ``signing`` requirement."""
+    policy = read_json(path, "policy")
+    signing = policy.get("signing") if isinstance(policy, dict) else None
+    if signing is None:
+        return None
+    if (
+        not isinstance(signing, dict)
+        or signing.keys() != {"identity", "issuer"}
+        or not all(isinstance(value, str) and value.strip() for value in signing.values())
+    ):
+        raise GateError("policy signing needs a nonblank identity and issuer")
+    return SignerIdentity(signing["identity"], signing["issuer"])

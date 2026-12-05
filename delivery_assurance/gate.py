@@ -20,12 +20,16 @@ from delivery_assurance.core import (
 )
 from delivery_assurance.policy import (
     EvaluationRequirement,
+    Sensitivity,
+    SignerIdentity,
     has_system_assumptions,
     load_sensitivity,
+    load_signing,
     required_evaluations,
     valid_verification,
 )
 from delivery_assurance.sensitivity import DETECTED, check_sensitivity
+from delivery_assurance.signing import AttestationVerifier, signature_problem
 from delivery_assurance.summary import (
     EvaluationRecord,
     decision_result,
@@ -208,10 +212,39 @@ def evidence_scope(request: GateRequest, requirement: EvaluationRequirement) -> 
     return scope
 
 
+@dataclass(frozen=True)
+class TrustChecks:
+    """Checks beyond the evidence scope: signed records and proof that the check can fail."""
+
+    sensitivity: dict[str, Sensitivity]
+    signer: SignerIdentity | None
+    attestations: AttestationVerifier | None
+    receipts: Path | None
+    policy_dir: Path
+
+    def gaps(
+        self, ident: str, fingerprint: str, evidence: str | None, *, passed: bool
+    ) -> tuple[list[str], dict[str, str] | None]:
+        """Return blocking problems and, when faults are declared, each fault's status."""
+        gaps = []
+        if self.signer is not None and passed:
+            problem = signature_problem(evidence, self.signer, self.attestations)
+            if problem is not None:
+                gaps.append(f"signature: {problem}")
+        declared = self.sensitivity.get(ident)
+        if declared is None:
+            return gaps, None
+        faults = check_sensitivity(ident, fingerprint, declared, self.receipts, self.policy_dir)
+        if declared.required:
+            gaps.extend(f"sensitivity: {p}" for p in faults.values() if p != DETECTED)
+        return gaps, faults
+
+
 def verify_gate(
     request: GateRequest,
     scorer: GraphScorer,
     required: dict[str, EvaluationRequirement] | None = None,
+    attestations: AttestationVerifier | None = None,
 ) -> GateResult:
     """Lint and score the graph, then check every required evaluation's evidence."""
     log = None
@@ -221,7 +254,13 @@ def verify_gate(
             required = required_evaluations(request.policy, request.decision)
             if has_system_assumptions(required):
                 raise GateError("cross-system assumptions require a systems decision")
-        sensitivity = load_sensitivity(request.policy)
+        trust = TrustChecks(
+            load_sensitivity(request.policy),
+            load_signing(request.policy),
+            attestations,
+            request.sensitivity_receipts,
+            request.policy.parent,
+        )
         try:
             request.log_dir.mkdir(parents=True, exist_ok=True)
             run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=request.log_dir.absolute()))
@@ -250,21 +289,10 @@ def verify_gate(
             diagnostics.append(Diagnostic(ident, status, message, log, evidence))
         elif len(results[ident]) == 1:
             evidence = cast("str", results[ident][0].get("evidence"))
-        faults = None
-        if ident in sensitivity:
-            faults = check_sensitivity(
-                ident,
-                requirement.fingerprint,
-                sensitivity[ident],
-                request.sensitivity_receipts,
-                request.policy.parent,
-            )
-            gaps = [problem for problem in faults.values() if problem != DETECTED]
-            if gaps and sensitivity[ident].required:
-                diagnostics.extend(
-                    Diagnostic(ident, INCOMPLETE, f"sensitivity: {gap}", log) for gap in gaps
-                )
-                status = status or INCOMPLETE
+        gaps, faults = trust.gaps(ident, requirement.fingerprint, evidence, passed=not status)
+        diagnostics.extend(Diagnostic(ident, INCOMPLETE, gap, log) for gap in gaps)
+        if gaps:
+            status = status or INCOMPLETE
         records.append(
             EvaluationRecord(
                 ident,

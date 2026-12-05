@@ -150,6 +150,20 @@ class ClassificationTests(unittest.TestCase):
             },
         )
 
+    def test_signing_requirement(self):
+        base = {"version": 1, "decisions": {"merge": {"E": A}}}
+        signed = {**base, "signing": {"identity": "ci", "issuer": "https://issuer.invalid"}}
+        other = {**base, "signing": {"identity": "dev", "issuer": "https://issuer.invalid"}}
+        self.assertEqual(
+            self.changes(base, signed)[0], {(ChangeKind.STRENGTHENING, "require signing")}
+        )
+        self.assertEqual(
+            self.changes(signed, base)[0], {(ChangeKind.WEAKENING, "stop requiring signing")}
+        )
+        self.assertEqual(
+            self.changes(signed, other)[0], {(ChangeKind.WEAKENING, "change signing identity")}
+        )
+
     def test_new_policy_is_all_strengthening(self):
         changes, unapproved = self.changes({}, {"version": 1, "decisions": {"merge": {"E": A}}})
         self.assertEqual(changes, {(ChangeKind.STRENGTHENING, "add decision merge")})
