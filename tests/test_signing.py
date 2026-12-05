@@ -15,7 +15,15 @@ from test_gate import FINGERPRINT, GateCase, receipt, score
 from delivery_assurance.adapters import sigstore as adapter
 from delivery_assurance.adapters.sigstore import IN_TOTO_PAYLOAD, MISSING, SigstoreVerifier
 from delivery_assurance.core import GateError
-from delivery_assurance.policy import SignerIdentity, load_signing
+from delivery_assurance.gate import TrustChecks
+from delivery_assurance.inputs import file_digest
+from delivery_assurance.policy import (
+    Fault,
+    Sensitivity,
+    SignerIdentity,
+    fault_digest,
+    load_signing,
+)
 from delivery_assurance.signing import signature_problem
 
 SIGNER = SignerIdentity("ci@example.invalid", "https://issuer.example.invalid")
@@ -51,6 +59,57 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(
             signature_problem(str(self.record), SIGNER, Recorder("mismatch")), "mismatch"
         )
+
+    def test_signed_record_must_match_the_result(self):
+        result = {
+            "id": "EVAL-001",
+            "candidate": "c",
+            "fingerprint": FINGERPRINT,
+            "environment": "e",
+            "outcome": "pass",
+        }
+        self.record.write_text(json.dumps(result))
+        (self.root / "EVAL-001.json.sigstore.json").write_text("{}")
+        self.assertIsNone(signature_problem(str(self.record), SIGNER, Recorder(), result))
+        other = {**result, "outcome": "fail", "candidate": "x"}
+        self.assertIn(
+            "disagrees with the result on candidate, outcome",
+            signature_problem(str(self.record), SIGNER, Recorder(), other),
+        )
+        self.record.write_text("[]")
+        self.assertIn(
+            "not a JSON object", signature_problem(str(self.record), SIGNER, Recorder(), result)
+        )
+
+    def test_sensitivity_receipts_need_signatures(self):
+        receipts = self.root / "receipts"
+        (receipts / "EVAL-001" / "f1").mkdir(parents=True)
+        log = receipts / "EVAL-001" / "f1" / "pytest.log"
+        log.write_text("1 failed\n")
+        (self.root / "f1.patch").write_text("patch\n")
+        fault = Fault("f1", patch="f1.patch")
+        (receipts / "EVAL-001" / "f1.json").write_text(
+            json.dumps(
+                {
+                    "evaluation": "EVAL-001",
+                    "test": "t::t",
+                    "fingerprint": FINGERPRINT,
+                    "fault_digest": fault_digest(fault, self.root),
+                    "outcome": "detected",
+                    "log_digest": file_digest(log),
+                }
+            )
+        )
+        trust = TrustChecks(
+            {"EVAL-001": Sensitivity("required", (fault,))}, SIGNER, Recorder(), receipts, self.root
+        )
+        result = {"verification": {"kind": "test", "test": "t::t"}}
+        gaps, faults = trust.gaps("EVAL-001", FINGERPRINT, result, None, passed=False)
+        self.assertIn("receipt signature", faults["f1"])
+        self.assertEqual(len(gaps), 1)
+        (receipts / "EVAL-001" / "f1.json.sigstore.json").write_text("{}")
+        gaps, faults = trust.gaps("EVAL-001", FINGERPRINT, result, None, passed=False)
+        self.assertEqual((gaps, faults), ([], {"f1": "detected"}))
 
     def test_policy_signing_shape(self):
         policy = self.root / "policy.json"

@@ -88,8 +88,19 @@ def produce_receipts(
     scope = requirement.verification
     if isinstance(scope, dict) and scope.get("kind") == "test" and scope.get("test") != run.test:
         raise GateError(f"{run.evaluation} is verified by {scope.get('test')!r}, not {run.test!r}")
+    test_file = (run.root / run.test.partition("::")[0]).resolve()
+    if not any(
+        test_file.is_relative_to((run.root / name).resolve()) for name in runner.harness_inputs
+    ):
+        raise GateError(f"test {run.test!r} is outside the approved harness inputs")
     if input_digest(run.root, runner.harness_inputs) != runner.harness_digest:
         raise GateError("pytest harness differs from the approved digest")
+    baseline = run.output / run.evaluation / ".baseline"
+    baseline.mkdir(parents=True, exist_ok=True)
+    outcome, detail = _run_fault(run, Fault("baseline"), runner, workspace, run_test, baseline)
+    if outcome != "undetected":
+        observed = "it failed" if outcome == DETECTED else (detail or "it did not complete")
+        raise GateError(f"{run.test} must pass without a fault first: {observed}")
     target = run.output / run.evaluation
     for fault in sensitivity.faults:
         directory = target / fault.id

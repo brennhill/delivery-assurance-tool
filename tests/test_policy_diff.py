@@ -164,6 +164,32 @@ class ClassificationTests(unittest.TestCase):
             self.changes(signed, other)[0], {(ChangeKind.WEAKENING, "change signing identity")}
         )
 
+    def test_version_change_still_diffs_decisions(self):
+        before = {"version": 1, "decisions": {"merge": {"A": A, "B": A}}}
+        after = {"version": 2, "decisions": {"merge": {"A": OBLIGATION}}}
+        changes, unapproved = self.changes(before, after)
+        self.assertEqual(
+            changes,
+            {
+                (ChangeKind.WEAKENING, "change policy version"),
+                (ChangeKind.WEAKENING, "change merge/A"),
+                (ChangeKind.WEAKENING, "remove merge/B"),
+            },
+        )
+        self.assertIn("remove merge/B", unapproved)
+
+    def test_approvals_present_at_the_baseline_do_not_count_again(self):
+        approval = {"change": "remove merge/B", **APPROVAL}
+        before = {"version": 1, "decisions": {"merge": {"A": A}}, "approvals": [approval]}
+        after = {"version": 1, "decisions": {"merge": {}}, "approvals": [approval]}
+        after["decisions"]["merge"] = {}
+        before["decisions"]["merge"]["B"] = A
+        diff = diff_policies(before, after, Path())
+        self.assertIn("remove merge/B", diff.unapproved)
+        fresh = {**approval, "date": "2026-12-06"}
+        diff = diff_policies(before, {**after, "approvals": [approval, fresh]}, Path())
+        self.assertNotIn("remove merge/B", diff.unapproved)
+
     def test_new_policy_is_all_strengthening(self):
         changes, unapproved = self.changes({}, {"version": 1, "decisions": {"merge": {"E": A}}})
         self.assertEqual(changes, {(ChangeKind.STRENGTHENING, "add decision merge")})

@@ -195,8 +195,17 @@ def load_sensitivity(path: Path) -> dict[str, Sensitivity]:
     entries = policy.get("sensitivity", {}) if isinstance(policy, dict) else None
     if not isinstance(entries, dict):
         raise GateError("policy sensitivity must map evaluation IDs to levels and faults")
+    decisions = policy.get("decisions")
+    required = {
+        ident
+        for entries_ in (decisions.values() if isinstance(decisions, dict) else ())
+        if isinstance(entries_, dict)
+        for ident in entries_
+    }
     sensitivity = {}
     for ident, entry in entries.items():
+        if ident not in required:
+            raise GateError(f"sensitivity names {ident!r}, which no decision requires")
         if (
             not matches(STABLE_ID, ident)
             or not isinstance(entry, dict)

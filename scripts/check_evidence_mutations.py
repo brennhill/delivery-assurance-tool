@@ -35,8 +35,8 @@ MUTATIONS = (
     *(
         Mutation(
             "delivery_assurance/gate.py",
-            "and result.get(field) != expected",
-            f"and field != {field!r} and result.get(field) != expected",
+            "if result.get(field) != expected",
+            f"if field != {field!r} and result.get(field) != expected",
         )
         for field in ("candidate", "fingerprint", "environment", "artifact", "runner_digest")
     ),

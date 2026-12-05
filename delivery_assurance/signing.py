@@ -8,9 +8,13 @@ at ``<record>.sigstore.json``.
 from pathlib import Path
 from typing import Protocol
 
+from delivery_assurance.core import GateError, read_json
 from delivery_assurance.policy import SignerIdentity
 
 BUNDLE_SUFFIX = ".sigstore.json"
+RECORD_LIMIT_BYTES = 1024 * 1024
+BOUND_FIELDS = ("id", "candidate", "fingerprint", "environment", "outcome")
+"""Fields the signed record must state with the same values as the validator result."""
 
 
 class AttestationVerifier(Protocol):
@@ -20,9 +24,17 @@ class AttestationVerifier(Protocol):
 
 
 def signature_problem(
-    evidence: str | None, signer: SignerIdentity, verifier: AttestationVerifier | None
+    evidence: str | None,
+    signer: SignerIdentity,
+    verifier: AttestationVerifier | None,
+    result: dict[str, object] | None = None,
 ) -> str | None:
-    """Check one passing evaluation's evidence record against the required signer."""
+    """Check an evidence record against the required signer.
+
+    With ``result``, the signed record must also state the result's evaluation, candidate,
+    fingerprint, environment, and outcome, so a validator cannot point a passing result at an
+    unrelated record that happens to be signed.
+    """
     if verifier is None:
         return "the policy requires signed evidence but no attestation verifier is available"
     if not evidence:
@@ -33,4 +45,20 @@ def signature_problem(
     bundle = record.with_name(record.name + BUNDLE_SUFFIX)
     if not bundle.is_file():
         return f"evidence record {evidence} is unsigned (no {bundle.name})"
-    return verifier.verify(record, bundle, signer)
+    problem = verifier.verify(record, bundle, signer)
+    if problem is not None or result is None:
+        return problem
+    return _binding_problem(record, result)
+
+
+def _binding_problem(record: Path, result: dict[str, object]) -> str | None:
+    try:
+        signed = read_json(record, "signed evidence record", max_bytes=RECORD_LIMIT_BYTES)
+    except GateError as error:
+        return str(error)
+    if not isinstance(signed, dict):
+        return "the signed evidence record is not a JSON object"
+    differing = [field for field in BOUND_FIELDS if signed.get(field) != result.get(field)]
+    if differing:
+        return "the signed evidence record disagrees with the result on " + ", ".join(differing)
+    return None

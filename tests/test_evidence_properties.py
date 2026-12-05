@@ -76,13 +76,15 @@ class EvidenceProperties(unittest.TestCase):
             with self.assertRaisesRegex(GateError, "directory symlink"):
                 harness_digest(root, ("tests",))
 
-    def test_runner_pin_applies_only_to_runner_bound_receipts(self):
+    def test_operator_pins_require_bound_receipts(self):
         scope = dict.fromkeys(FIELDS, DIGEST)
         result = {**scope, "outcome": "pass", "evidence": "receipt.json"}
         scores = [{"origin": "Validator", "score": 1}]
         legacy = {
             key: value for key, value in result.items() if key not in {"runner_digest", "artifact"}
         }
-        self.assertEqual(check_evaluation(scores, [legacy], scope)[0], 0)
+        self.assertEqual(check_evaluation(scores, [legacy], scope)[0], 2)
+        unbound = {k: v for k, v in scope.items() if k not in {"runner_digest", "artifact"}}
+        self.assertEqual(check_evaluation(scores, [legacy], unbound)[0], 0)
         unpinned = {key: value for key, value in scope.items() if key != "runner_digest"}
         self.assertEqual(check_evaluation(scores, [result], unpinned)[0], 2)

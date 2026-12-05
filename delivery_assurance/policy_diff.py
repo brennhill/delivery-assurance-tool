@@ -118,7 +118,6 @@ def _diff_obligation(diff: PolicyDiff, where: str, before: Any, after: Any) -> N
 
 
 def _diff_decisions(diff: PolicyDiff, before: dict[str, Any], after: dict[str, Any]) -> None:
-    version = after.get("version")
     old, new = before.get("decisions", {}), after.get("decisions", {})
     for decision in sorted(set(old) - set(new)):
         diff.add(ChangeKind.WEAKENING, f"remove decision {decision}")
@@ -135,10 +134,12 @@ def _diff_decisions(diff: PolicyDiff, before: dict[str, Any], after: dict[str, A
             if prior == current:
                 continue
             where = f"{decision}/{ident}"
-            if version == 1:
+            if isinstance(prior, str) and isinstance(current, str):
                 diff.add(ChangeKind.REFRESH, f"refresh {where}")
-            else:
+            elif isinstance(prior, dict) and isinstance(current, dict):
                 _diff_obligation(diff, where, prior, current)
+            else:
+                diff.add(ChangeKind.WEAKENING, f"change {where}")
 
 
 def _level(entry: Any) -> str | None:
@@ -183,8 +184,16 @@ def _diff_signing(diff: PolicyDiff, before: Any, after: Any) -> None:
         diff.add(ChangeKind.WEAKENING, "change signing identity")
 
 
-def _approvals(policy: dict[str, Any], base_dir: Path, diff: PolicyDiff) -> set[str]:
+def _approvals(
+    policy: dict[str, Any], base_dir: Path, diff: PolicyDiff, baseline: object
+) -> set[str]:
+    """Return the changes approved by records added since the baseline.
+
+    A record already present at the baseline approved an earlier change; counting it again
+    would let the same removal be repeated without a new review.
+    """
     approved: set[str] = set()
+    previous = baseline if isinstance(baseline, list) else []
     records = policy.get("approvals", [])
     if not isinstance(records, list):
         diff.invalid_approvals.append("approvals must be a list")
@@ -203,7 +212,8 @@ def _approvals(policy: dict[str, Any], base_dir: Path, diff: PolicyDiff) -> set[
         if not URL.match(record["record"]) and not (base_dir / record["record"]).is_file():
             diff.invalid_approvals.append(f"approval {index} record {record['record']} not found")
             continue
-        approved.add(record["change"])
+        if record not in previous:
+            approved.add(record["change"])
     return approved
 
 
@@ -216,21 +226,20 @@ def diff_policies(before: object, after: object, base_dir: Path) -> PolicyDiff:
     diff = PolicyDiff()
     if before and before.get("version") != after.get("version"):
         diff.add(ChangeKind.WEAKENING, "change policy version")
-    else:
-        for side in (before, after):
-            decisions = side.get("decisions", {})
-            if not isinstance(decisions, dict) or not all(
-                isinstance(entries, dict) for entries in decisions.values()
-            ):
-                raise GateError("policy decisions must map decision names to evaluations")
-        _diff_decisions(diff, before, after)
+    for side in (before, after):
+        decisions = side.get("decisions", {})
+        if not isinstance(decisions, dict) or not all(
+            isinstance(entries, dict) for entries in decisions.values()
+        ):
+            raise GateError("policy decisions must map decision names to evaluations")
+    _diff_decisions(diff, before, after)
     _diff_sensitivity(diff, before.get("sensitivity"), after.get("sensitivity"))
     _diff_signing(diff, before.get("signing"), after.get("signing"))
     handled = {"version", "decisions", "sensitivity", "signing"} | IGNORED_KEYS
     for key in sorted((set(before) | set(after)) - handled):
         if before and before.get(key) != after.get(key):
             diff.add(ChangeKind.WEAKENING, f"change policy {key}")
-    approved = _approvals(after, base_dir, diff)
+    approved = _approvals(after, base_dir, diff, before.get("approvals"))
     diff.unapproved = [
         item.change
         for item in diff.changes

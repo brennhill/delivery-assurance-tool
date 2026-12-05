@@ -18,7 +18,7 @@ from delivery_assurance.core import GateError
 from delivery_assurance.fault_runs import SensitivityRun, produce_receipts
 from delivery_assurance.policy import Fault, Sensitivity, fault_digest, load_sensitivity
 from delivery_assurance.pytest_evidence import Runner
-from delivery_assurance.sensitivity import check_sensitivity
+from delivery_assurance.sensitivity import ReceiptScope, check_sensitivity
 
 NODE = "tests/test_importer.py::test_importer"
 FINGERPRINT = "sha256:" + "a" * 64
@@ -69,19 +69,23 @@ class ReceiptTests(unittest.TestCase):
         (self.policy.parent / name).write_text(patch_for(path, before, after))
         return {"id": name.removesuffix(".patch"), "patch": name}
 
-    def produce(self):
+    def produce(self, test=NODE):
         return produce_receipts(
             SensitivityRun(
-                self.root, self.policy, "merge", IDENT, NODE, self.artifact, self.receipts, 30
+                self.root, self.policy, "merge", IDENT, test, self.artifact, self.receipts, 30
             ),
             Runner.load(self.spec),
             GitPatchWorkspace(),
             PytestWorkerRunner(),
         )
 
-    def statuses(self):
+    def scope(self, fingerprint=FINGERPRINT, test=NODE, *, receipts=True):
+        directory = self.receipts if receipts else None
+        return ReceiptScope(IDENT, fingerprint, test, directory, self.policy.parent)
+
+    def statuses(self, **scope):
         sensitivity = load_sensitivity(self.policy)[IDENT]
-        return check_sensitivity(IDENT, FINGERPRINT, sensitivity, self.receipts, self.policy.parent)
+        return check_sensitivity(self.scope(**scope), sensitivity)
 
     def prepare_application(self):
         (self.root / "src").mkdir()
@@ -119,10 +123,11 @@ class ReceiptTests(unittest.TestCase):
         self.write_policy([self.write_patch("off-by-one.patch", "src/app.py", SOURCE, broken)])
         self.produce()
         self.assertEqual(self.statuses(), {"off-by-one": "detected"})
-        sensitivity = load_sensitivity(self.policy)[IDENT]
         other = "sha256:" + "b" * 64
-        stale = check_sensitivity(IDENT, other, sensitivity, self.receipts, self.policy.parent)
-        self.assertIn("stale", stale["off-by-one"])
+        self.assertIn("stale", self.statuses(fingerprint=other)["off-by-one"])
+        decoy = self.statuses(test="tests/test_decoy.py::test_decoy")["off-by-one"]
+        self.assertIn("not the gated test", decoy)
+        self.assertIn("names no test", self.statuses(test=None)["off-by-one"])
         log = self.receipts / IDENT / "off-by-one" / "pytest.log"
         log.write_text(log.read_text() + "edited\n")
         self.assertIn("log does not match", self.statuses()["off-by-one"])
@@ -131,8 +136,7 @@ class ReceiptTests(unittest.TestCase):
         )
         self.assertIn("stale", self.statuses()["off-by-one"])
         self.assertEqual(
-            check_sensitivity(IDENT, FINGERPRINT, sensitivity, None, self.policy.parent),
-            {"off-by-one": "no sensitivity receipts were supplied"},
+            self.statuses(receipts=False), {"off-by-one": "no sensitivity receipts were supplied"}
         )
 
     def test_cli_and_refusals(self):
@@ -170,6 +174,18 @@ class ReceiptTests(unittest.TestCase):
         with self.assertRaisesRegex(GateError, "harness differs"):
             self.produce()
 
+    def test_decoy_tests_and_failing_baselines_are_refused(self):
+        self.prepare_application()
+        self.write_policy([{"id": "env-fault", "fixture": {"env": {"APP_FAULT": "1"}}}])
+        decoy = self.root / "other" / "test_decoy.py"
+        decoy.parent.mkdir()
+        decoy.write_text("def test_decoy():\n    assert False\n")
+        with self.assertRaisesRegex(GateError, "outside the approved harness inputs"):
+            self.produce("other/test_decoy.py::test_decoy")
+        (self.root / "src" / "app.py").write_text(SOURCE.replace("sum(rows)", "sum(rows) - 1"))
+        with self.assertRaisesRegex(GateError, "must pass without a fault first: it failed"):
+            self.produce()
+
 
 class PolicyTests(unittest.TestCase):
     def test_sensitivity_shapes_and_digests(self):
@@ -181,13 +197,22 @@ class PolicyTests(unittest.TestCase):
             ({"E": {"faults": [{"id": "f", "fixture": {"env": {}}}]}}, "patch path or a fixture"),
             ({"E": {"faults": [{"id": "f", "patch": "p"}, {"id": "f", "patch": "q"}]}}, "distinct"),
             ([], "must map"),
+            ({"OTHER": {"faults": [{"id": "f", "patch": "p"}]}}, "no decision requires"),
         ]
         import tempfile  # noqa: PLC0415
 
         with tempfile.TemporaryDirectory() as directory:
             policy = Path(directory) / "policy.json"
             for sensitivity, message in cases:
-                policy.write_text(json.dumps({"version": 1, "sensitivity": sensitivity}))
+                policy.write_text(
+                    json.dumps(
+                        {
+                            "version": 1,
+                            "decisions": {"merge": {"E": FINGERPRINT}},
+                            "sensitivity": sensitivity,
+                        }
+                    )
+                )
                 with self.subTest(message), self.assertRaisesRegex(GateError, message):
                     load_sensitivity(policy)
             policy.write_text(json.dumps({"version": 1}))
@@ -219,7 +244,9 @@ class GateSensitivityTests(GateCase):
         )
         (self.root / "f1.patch").write_text("patch\n")
         flags = () if receipts is None else ("--sensitivity-receipts", str(receipts))
-        return self.gate([score("EVAL-001", 1)], [receipt("EVAL-001", "pass")], scope_flags=flags)
+        verification = {"kind": "test", "test": "tests/test_x.py::test_x"}
+        result = receipt("EVAL-001", "pass", verification=verification)
+        return self.gate([score("EVAL-001", 1)], [result], scope_flags=flags)
 
     def summary_dir(self):
         return max(self.logs.iterdir(), key=lambda path: path.stat().st_mtime_ns)
@@ -255,6 +282,7 @@ class GateSensitivityTests(GateCase):
                 {
                     "evaluation": "EVAL-001",
                     "fault": "f1",
+                    "test": "tests/test_x.py::test_x",
                     "fingerprint": FINGERPRINT,
                     "fault_digest": fault_digest(Fault("f1", patch="f1.patch"), self.root),
                     "outcome": "detected",

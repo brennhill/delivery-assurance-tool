@@ -28,7 +28,12 @@ from delivery_assurance.policy import (
     required_evaluations,
     valid_verification,
 )
-from delivery_assurance.sensitivity import DETECTED, check_sensitivity
+from delivery_assurance.sensitivity import (
+    DETECTED,
+    ReceiptScope,
+    check_sensitivity,
+    tested_by,
+)
 from delivery_assurance.signing import AttestationVerifier, signature_problem
 from delivery_assurance.summary import (
     EvaluationRecord,
@@ -141,12 +146,7 @@ def check_evaluation(  # noqa: C901, PLR0911, PLR0912
         return INCOMPLETE, ", ".join(problems), evidence
 
     (result,) = results
-    mismatch = [
-        field
-        for field, expected in scope.items()
-        if (field not in {"runner_digest", "artifact"} or field in result)
-        and result.get(field) != expected
-    ]
+    mismatch = [field for field, expected in scope.items() if result.get(field) != expected]
     if (
         "artifact" in result
         and "artifact" not in scope
@@ -223,18 +223,32 @@ class TrustChecks:
     policy_dir: Path
 
     def gaps(
-        self, ident: str, fingerprint: str, evidence: str | None, *, passed: bool
+        self,
+        ident: str,
+        fingerprint: str,
+        result: dict[str, object] | None,
+        evidence: str | None,
+        *,
+        passed: bool,
     ) -> tuple[list[str], dict[str, str] | None]:
         """Return blocking problems and, when faults are declared, each fault's status."""
         gaps = []
         if self.signer is not None and passed:
-            problem = signature_problem(evidence, self.signer, self.attestations)
+            problem = signature_problem(evidence, self.signer, self.attestations, result)
             if problem is not None:
                 gaps.append(f"signature: {problem}")
         declared = self.sensitivity.get(ident)
         if declared is None:
             return gaps, None
-        faults = check_sensitivity(ident, fingerprint, declared, self.receipts, self.policy_dir)
+        scope = ReceiptScope(ident, fingerprint, tested_by(result), self.receipts, self.policy_dir)
+        faults = check_sensitivity(scope, declared)
+        if self.signer is not None and self.receipts is not None:
+            for fault, status in faults.items():
+                if status == DETECTED:
+                    receipt = self.receipts / ident / f"{fault}.json"
+                    problem = signature_problem(str(receipt), self.signer, self.attestations)
+                    if problem is not None:
+                        faults[fault] = f"fault {fault} receipt signature: {problem}"
         if declared.required:
             gaps.extend(f"sensitivity: {p}" for p in faults.values() if p != DETECTED)
         return gaps, faults
@@ -289,7 +303,10 @@ def verify_gate(
             diagnostics.append(Diagnostic(ident, status, message, log, evidence))
         elif len(results[ident]) == 1:
             evidence = cast("str", results[ident][0].get("evidence"))
-        gaps, faults = trust.gaps(ident, requirement.fingerprint, evidence, passed=not status)
+        single = results[ident][0] if len(results[ident]) == 1 else None
+        gaps, faults = trust.gaps(
+            ident, requirement.fingerprint, single, evidence, passed=not status
+        )
         diagnostics.extend(Diagnostic(ident, INCOMPLETE, gap, log) for gap in gaps)
         if gaps:
             status = status or INCOMPLETE
