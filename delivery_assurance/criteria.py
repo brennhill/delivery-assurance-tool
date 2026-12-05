@@ -23,6 +23,7 @@ import json
 import os
 import re
 from dataclasses import dataclass, field
+from enum import Enum
 from pathlib import Path
 
 from delivery_assurance.core import publish_text
@@ -62,7 +63,9 @@ _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _URL = re.compile(r"^https?://\S+$")
 _ANY_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]*[0-9]"
 _MARKER = re.compile(r"\bmark\.criterion\(\s*(?P<args>[^)]*)\)")
-_DOCSTRING = re.compile(r"^\s*(?:#\s*)?Criterion:\s*(?P<ids>.+)$")
+_DOCSTRING = re.compile(
+    r"^\s*(?:#\s*|[rRuU]?(?:\"\"\"|\'\'\'|\"|\'))?Criterion:\s*(?P<ids>.+?)\s*(?:\"\"\"|\'\'\'|\"|\')?\s*$"
+)
 _COMMENT = re.compile(r"//\s*criterion:\s*(?P<ids>.+)$", re.IGNORECASE)
 _QUOTED = re.compile(r"[\"']([^\"']+)[\"']")
 _PY_DEF = re.compile(r"^\s*(?:async\s+)?(?:def|class)\s+(?P<name>\w+)")
@@ -86,6 +89,16 @@ class Criterion:
     def digest(self) -> str:
         normal = " ".join(self.text.split())
         return "sha256:" + hashlib.sha256(normal.encode()).hexdigest()
+
+
+class TestOutcome(Enum):
+    """The combined outcome of one test node in a run's results."""
+
+    __test__ = False  # Not a pytest test class.
+
+    PASSED = "passed"
+    FAILED = "failed"
+    SKIPPED = "skipped"
 
 
 @dataclass(frozen=True)
@@ -503,13 +516,24 @@ def scan(config: Config) -> Report:
     return report
 
 
-def evaluate(config: Config, report: Report, lock: dict[str, str] | None) -> None:  # noqa: C901
-    linked = {link.id for link in report.links}
+def _check_links(report: Report) -> None:
     for link in report.links:
         if link.id not in report.criteria:
             report.add(
                 link.path, "unknown-id", link.id, f"line {link.line}: no criterion has this id"
             )
+        if "::" not in link.test:
+            report.add(
+                link.path,
+                "link-without-test",
+                link.id,
+                f"line {link.line}: no test definition follows this link",
+            )
+
+
+def evaluate(config: Config, report: Report, lock: dict[str, str] | None) -> None:  # noqa: C901
+    linked = {link.id for link in report.links}
+    _check_links(report)
     for check in report.checks.values():
         for ident in check.proves:
             linked.add(ident)
@@ -555,6 +579,55 @@ def evaluate(config: Config, report: Report, lock: dict[str, str] | None) -> Non
             ident,
             "criterion removed; drop its tests' links, then run with --write-lock",
         )
+
+
+def outcome_for(test: str, outcomes: dict[str, TestOutcome]) -> TestOutcome | None:
+    """Find a linked test's outcome, allowing runners that prefix a JS test title with suites."""
+    if test in outcomes:
+        return outcomes[test]
+    path, _, title = test.partition("::")
+    found = [
+        outcome
+        for node, outcome in outcomes.items()
+        if node.startswith(f"{path}::") and node.endswith(f" {title}")
+    ]
+    if not found:
+        return None
+    if TestOutcome.FAILED in found:
+        return TestOutcome.FAILED
+    return TestOutcome.PASSED if TestOutcome.PASSED in found else TestOutcome.SKIPPED
+
+
+def evaluate_results(report: Report, outcomes: dict[str, TestOutcome]) -> dict[str, str]:
+    """Report active criteria whose linked tests failed, were skipped, or did not run.
+
+    A linked failure is a finding even when another linked test passed. Returns the outcome of
+    every resolved linked test, with `not-run` for tests absent from the results.
+    """
+    observed: dict[str, str] = {}
+    for ident, criterion in sorted(report.criteria.items()):
+        if criterion.pending is not None or criterion.decision is not None:
+            continue
+        tests = sorted({link.test for link in report.tests_for(ident) if "::" in link.test})
+        if not tests:
+            continue
+        states = {}
+        for test in tests:
+            outcome = outcome_for(test, outcomes)
+            states[test] = outcome.value if outcome is not None else "not-run"
+        observed.update(states)
+        failing = [test for test, state in states.items() if state == "failed"]
+        where = f"line {criterion.line}: "
+        if failing:
+            report.add(
+                criterion.doc, "linked-failing", ident, where + "failed " + ", ".join(failing)
+            )
+        elif "passed" not in states.values():
+            skipped = "skipped" in states.values()
+            code = "linked-skipped" if skipped else "linked-not-run"
+            detail = "every linked test was skipped" if skipped else "no linked test ran"
+            report.add(criterion.doc, code, ident, where + detail)
+    return observed
 
 
 def item_name(prefix: str, ident: str) -> str:

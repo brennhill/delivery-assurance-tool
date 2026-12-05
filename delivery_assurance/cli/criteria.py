@@ -5,6 +5,7 @@ import json
 import sys
 from pathlib import Path
 
+from delivery_assurance.adapters.junit import read_junit
 from delivery_assurance.adapters.trudag import GraphCommandError, TruDagGraph
 from delivery_assurance.criteria import (
     DEFAULT_EVIDENCE,
@@ -15,6 +16,7 @@ from delivery_assurance.criteria import (
     TestSelection,
     build_config,
     evaluate,
+    evaluate_results,
     load_lock,
     read_config_values,
     record_check,
@@ -98,6 +100,13 @@ def criteria_parser() -> argparse.ArgumentParser:
         "--decision", default="merge", help="policy decision to refresh (default merge)"
     )
     parser.add_argument(
+        "--test-results",
+        action="append",
+        type=Path,
+        metavar="JUNIT_XML",
+        help="JUnit XML from the test run; report linked tests that failed, skipped or did not run",
+    )
+    parser.add_argument(
         "--json", action="store_true", help="print the criteria, links and findings as JSON"
     )
     return parser
@@ -135,6 +144,13 @@ def main(argv: list[str]) -> int:  # noqa: C901, PLR0912
             write_lock(config, report)
         lock = load_lock(config)
         evaluate(config, report, lock)
+        observed: dict[str, str] = {}
+        if args.test_results:
+            reports = [
+                path if path.is_absolute() else config.root / path for path in args.test_results
+            ]
+            outcomes = read_junit(reports, {link.path for link in report.links})
+            observed = evaluate_results(report, outcomes)
         commands = (
             emit_tsf(config, report, args.emit_tsf, args.policy, args.decision)[0]
             if args.emit_tsf
@@ -156,6 +172,17 @@ def main(argv: list[str]) -> int:  # noqa: C901, PLR0912
                             "decision": c.decision,
                             "tests": sorted({link.test for link in report.tests_for(c.id)}),
                             "checks": sorted(k.id for k in report.checks_for(c.id)),
+                            **(
+                                {
+                                    "test_outcomes": {
+                                        link.test: observed[link.test]
+                                        for link in report.tests_for(c.id)
+                                        if link.test in observed
+                                    }
+                                }
+                                if args.test_results
+                                else {}
+                            ),
                         }
                         for c in report.criteria.values()
                     ],

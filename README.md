@@ -193,9 +193,18 @@ Register the pytest marker (`markers = ["criterion(id): success criterion this t
 | `unlinked` | No test links an active criterion. |
 | `pending-without-reason` | `(pending)` without `: <reason>`. Pending criteria with a reason are listed on stderr and do not fail. |
 | `unknown-id` | A test or a declared check names an ID no criterion has. |
+| `link-without-test` | A link comment or docstring has no test definition after it, so no test proves anything. |
+| `linked-failing`, `linked-skipped`, `linked-not-run` | With `--test-results`: a linked test failed, every linked test was skipped, or no linked test appears in the results. |
 | `check-incomplete`, `check-kind`, `duplicate-check` | A check lacks one of `id`, `kind`, `command`, `lane`, `proves`; has another kind; or reuses an id. A malformed manifest exits 2. |
 | `decision-incomplete`, `decision-record-missing` | A decision lacks approver, ISO date or record, or its record file does not exist. |
 | `unrecorded`, `changed`, `retired` | The criterion is new, its text changed under the same ID (a silent renumbering or rewording), or it was removed, compared with the committed lock file. Make the tests follow, then run `--write-lock`. |
+
+A link alone shows that a test claims the criterion, not that it passed. Pass the run's JUnit XML with `--test-results` (repeatable) to check outcomes too. pytest writes it with `--junitxml=PATH`, and most JavaScript runners have a JUnit reporter. Python cases are matched through their `classname`. Other languages need the reporter's `file` attribute, and a test title may carry its suite names as a prefix. Parameterized cases combine. One linked failure is a finding even when another linked test passed. With `--json`, each criterion lists `test_outcomes`.
+
+```sh
+pytest --junitxml=reports/junit.xml
+delivery-assurance criteria --root . --test-results reports/junit.xml
+```
 
 Exit 0 means clean, 1 means findings (printed to stderr), 2 means invalid configuration. The lock file (`criteria.lock.json` by default) records a digest of each criterion's text; commit it with the documents. `--no-lock` turns renumbering detection off.
 

@@ -41,7 +41,7 @@ def test_users_see_notifications():
 """
 
 
-class CriteriaTests(unittest.TestCase):
+class CriteriaCase(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -67,6 +67,8 @@ class CriteriaTests(unittest.TestCase):
         self.assertEqual(code, 1, err)
         self.assertIn(f": {code_name}: {ident}:", err)
 
+
+class CriteriaTests(CriteriaCase):
     def test_clean_tree_passes_and_reports_pending(self):
         code, out, err = self.run_tool(lock=False)
         self.assertEqual((code, out), (0, ""), err)
@@ -166,7 +168,7 @@ class CriteriaTests(unittest.TestCase):
 
     def test_custom_section_and_pattern(self):
         self.write("req/spec.md", "## Acceptance\n\n- REQ-1 Works.\n")
-        self.write("tests/test_spec.py", "# Criterion: REQ-1\n")
+        self.write("tests/test_spec.py", 'def test_spec():\n    """Criterion: REQ-1"""\n')
         code, _, err = self.run_tool(
             "--docs",
             "req/*.md",
