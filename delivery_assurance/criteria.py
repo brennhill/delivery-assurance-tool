@@ -27,7 +27,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from pathlib import Path
 
-from delivery_assurance.core import publish_text
+from delivery_assurance.core import URL, publish_text, valid_date
 
 DEFAULT_DOCS = ("docs/goals/*.md",)
 DEFAULT_EXCLUDE = ("**/README.md", "**/node_modules/**", "**/.venv/**", "**/.git/**")
@@ -62,9 +62,7 @@ _HEADING = re.compile(r"^(?P<level>#{1,6})\s+(?P<title>.+?)\s*#*\s*$")
 _ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(?P<body>.*)$")
 _PENDING = re.compile(r"^\s*\(pending(?::\s*(?P<reason>[^)]*))?\)")
 _DECISION = re.compile(r"^\s*\(decision(?::\s*(?P<body>[^)]*))?\)")
-_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 _EXPIRY = re.compile(r";\s*(?P<key>until|review):\s*(?P<date>[^;]*?)\s*$")
-_URL = re.compile(r"^https?://\S+$")
 _ANY_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]*[0-9]"
 _MARKER = re.compile(r"\bmark\.criterion\(\s*(?P<args>[^)]*)\)")
 _DOCSTRING = re.compile(
@@ -288,16 +286,6 @@ def parse_doc(config: Config, relative: str, report: Report) -> None:  # noqa: C
         )
 
 
-def valid_date(text: str) -> bool:
-    if not _DATE.match(text):
-        return False
-    try:
-        dt.date.fromisoformat(text)
-    except ValueError:
-        return False
-    return True
-
-
 def _split_expiry(  # noqa: PLR0913, PLR0917
     body: str, key: str, relative: str, number: int, ident: str, report: Report
 ) -> tuple[str, str | None]:
@@ -320,7 +308,7 @@ def parse_decision(  # noqa: PLR0913, PLR0917
     body, review = _split_expiry(body, "review", relative, number, ident, report)
     parts = [part.strip() for part in body.split(",")]
     decision_fields = 3
-    if len(parts) != decision_fields or not all(parts) or not _DATE.match(parts[1]):
+    if len(parts) != decision_fields or not all(parts) or not valid_date(parts[1]):
         report.add(
             relative,
             "decision-incomplete",
@@ -329,7 +317,7 @@ def parse_decision(  # noqa: PLR0913, PLR0917
         )
         return {"approver": body, "date": "", "record": ""}
     approver, date, record = parts
-    if not _URL.match(record) and not (config.root / record).is_file():
+    if not URL.match(record) and not (config.root / record).is_file():
         report.add(
             relative, "decision-record-missing", ident, f"line {number}: no record at {record}"
         )

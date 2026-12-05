@@ -56,6 +56,7 @@ ignore = [
 # CLI handlers own terminal output. Strict JSON readers return dynamic data.
 "delivery_assurance/cli/*.py" = ["T201"]
 "delivery_assurance/core.py" = ["ANN401"]
+"delivery_assurance/policy_diff.py" = ["ANN401"]
 "delivery_assurance/adapters/pytest_worker.py" = ["T201"]
 
 [tool.mypy]

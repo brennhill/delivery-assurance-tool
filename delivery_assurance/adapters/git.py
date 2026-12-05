@@ -16,6 +16,7 @@ from delivery_assurance.core import GateError
 
 DIFF_OUTPUT_LIMIT_BYTES = 64 * 1024 * 1024
 TOPLEVEL_OUTPUT_LIMIT_BYTES = 64 * 1024
+FILE_OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -84,3 +85,22 @@ class GitCli:
             "--show-toplevel",
         )
         return Path(os.fsdecode(root.rstrip(b"\n"))).resolve()
+
+    def file_at(self, repo: Path, commit: str, path: str, log_dir: Path) -> bytes | None:
+        """Return a file's bytes at ``commit``, or None when the commit has no such file."""
+        listed = self._output(
+            repo,
+            log_dir / "git-ls-tree.log",
+            TOPLEVEL_OUTPUT_LIMIT_BYTES,
+            "ls-tree",
+            "--name-only",
+            "-z",
+            f"{commit}^{{commit}}",
+            "--",
+            path,
+        )
+        if not listed.strip(b"\0"):
+            return None
+        return self._output(
+            repo, log_dir / "git-show.log", FILE_OUTPUT_LIMIT_BYTES, "show", f"{commit}:{path}"
+        )

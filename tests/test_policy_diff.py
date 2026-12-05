@@ -1,0 +1,256 @@
+"""Weakening a policy needs a recorded approval; strengthening and digest refreshes do not."""
+
+import contextlib
+import copy
+import io
+import json
+import subprocess
+import tempfile
+import unittest
+from pathlib import Path
+
+from delivery_assurance.cli.policy_diff import main
+from delivery_assurance.policy_diff import ChangeKind, diff_policies
+
+A, B = "sha256:" + "a" * 64, "sha256:" + "b" * 64
+OBLIGATION = {
+    "property": "lease@1",
+    "assumptions": ["clock-monotonic"],
+    "subject": "lease-impl@1",
+    "verifier": "tlc@2",
+    "configuration": A,
+    "evaluation": A,
+    "verification": {"kind": "bounded-model", "bounds": {"workers": 3}},
+}
+APPROVAL = {"approver": "Owner", "date": "2026-12-05", "record": "https://example.invalid/r/1"}
+
+
+def v2(**entries):
+    return {"version": 2, "decisions": {"merge": entries}}
+
+
+class ClassificationTests(unittest.TestCase):
+    def changes(self, before, after):
+        diff = diff_policies(before, after, Path())
+        return {(item.kind, item.change) for item in diff.changes}, diff.unapproved
+
+    def test_v1_add_remove_and_refresh(self):
+        before = {"version": 1, "decisions": {"merge": {"E1": A, "E2": A}, "deploy": {"E1": A}}}
+        after = {"version": 1, "decisions": {"merge": {"E1": B, "E3": A}, "promote": {"E1": A}}}
+        changes, unapproved = self.changes(before, after)
+        self.assertEqual(
+            changes,
+            {
+                (ChangeKind.REFRESH, "refresh merge/E1"),
+                (ChangeKind.WEAKENING, "remove merge/E2"),
+                (ChangeKind.STRENGTHENING, "add merge/E3"),
+                (ChangeKind.WEAKENING, "remove decision deploy"),
+                (ChangeKind.STRENGTHENING, "add decision promote"),
+            },
+        )
+        self.assertEqual(unapproved, ["remove decision deploy", "remove merge/E2"])
+
+    def test_v2_obligation_changes(self):
+        after = copy.deepcopy(OBLIGATION)
+        after.update(evaluation=B, verifier="tlc@1", assumptions=["clock-monotonic", "fair"])
+        after["verification"]["bounds"] = {"workers": 2, "leases": 4}
+        changes, _ = self.changes(v2(O=OBLIGATION), v2(O=after))
+        self.assertEqual(
+            changes,
+            {
+                (ChangeKind.REFRESH, "refresh merge/O"),
+                (ChangeKind.WEAKENING, "change merge/O verifier"),
+                (ChangeKind.WEAKENING, "accept merge/O assumption fair"),
+                (ChangeKind.WEAKENING, "narrow merge/O bound workers"),
+                (ChangeKind.STRENGTHENING, "widen merge/O bound leases"),
+            },
+        )
+
+    def test_proof_scope_and_verification_presence(self):
+        proof = {
+            **OBLIGATION,
+            "verification": {
+                "kind": "implementation-proof",
+                "obligations": ["safe", "live"],
+                "assumptions": [],
+            },
+        }
+        after = copy.deepcopy(proof)
+        after["verification"] = {
+            "kind": "implementation-proof",
+            "obligations": ["safe"],
+            "assumptions": ["axiom"],
+        }
+        changes, _ = self.changes(v2(O=proof), v2(O=after))
+        self.assertIn((ChangeKind.WEAKENING, "drop merge/O proof obligation live"), changes)
+        self.assertIn((ChangeKind.WEAKENING, "accept merge/O proof assumption axiom"), changes)
+        bare = {k: v for k, v in OBLIGATION.items() if k != "verification"}
+        self.assertIn(
+            (ChangeKind.WEAKENING, "remove merge/O verification"),
+            self.changes(v2(O=OBLIGATION), v2(O=bare))[0],
+        )
+        self.assertIn(
+            (ChangeKind.STRENGTHENING, "add merge/O verification"),
+            self.changes(v2(O=bare), v2(O=OBLIGATION))[0],
+        )
+        kinds = {**OBLIGATION, "verification": {"kind": "test", "test": "t"}}
+        self.assertIn(
+            (ChangeKind.WEAKENING, "change merge/O verification kind"),
+            self.changes(v2(O=OBLIGATION), v2(O=kinds))[0],
+        )
+
+    def test_unrecognized_changes_are_weakening(self):
+        before = {"version": 1, "metadata": 1, "decisions": {"merge": {"E": A}}}
+        changes, _ = self.changes(before, {**before, "metadata": 2})
+        self.assertEqual(changes, {(ChangeKind.WEAKENING, "change policy metadata")})
+        changes, _ = self.changes(before, {**before, "version": 2})
+        self.assertEqual(changes, {(ChangeKind.WEAKENING, "change policy version")})
+        odd = {**OBLIGATION, "note": "x"}
+        self.assertIn(
+            (ChangeKind.WEAKENING, "change merge/O note"),
+            self.changes(v2(O=OBLIGATION), v2(O=odd))[0],
+        )
+
+    def test_sensitivity_levels_and_faults(self):
+        fault = {"id": "f1", "patch": "faults/f1.patch"}
+        before = {
+            "version": 1,
+            "decisions": {"merge": {"E": A}},
+            "sensitivity": {"E": {"level": "required", "faults": [fault]}},
+        }
+        after = {**before, "sensitivity": {"E": {"level": "advisory", "faults": []}}}
+        changes, _ = self.changes(before, after)
+        self.assertEqual(
+            changes,
+            {
+                (ChangeKind.WEAKENING, "lower sensitivity E"),
+                (ChangeKind.WEAKENING, "remove fault E/f1"),
+            },
+        )
+        changes, _ = self.changes(after, before)
+        self.assertEqual(
+            changes,
+            {
+                (ChangeKind.STRENGTHENING, "raise sensitivity E"),
+                (ChangeKind.STRENGTHENING, "add fault E/f1"),
+            },
+        )
+        edited = {
+            **before,
+            "sensitivity": {"E": {"level": "required", "faults": [{**fault, "patch": "x"}]}},
+        }
+        self.assertIn((ChangeKind.WEAKENING, "change faults E"), self.changes(before, edited)[0])
+
+    def test_new_policy_is_all_strengthening(self):
+        changes, unapproved = self.changes({}, {"version": 1, "decisions": {"merge": {"E": A}}})
+        self.assertEqual(changes, {(ChangeKind.STRENGTHENING, "add decision merge")})
+        self.assertEqual(unapproved, [])
+
+
+class CliTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.policy = self.root / "policy.json"
+        self.lock = self.root / "policy.lock.json"
+
+    def write_policy(self, data):
+        self.policy.write_text(json.dumps(data))
+
+    def run_tool(self, *args):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            status = main(["--policy", str(self.policy), *args])
+        return status, stderr.getvalue()
+
+    def test_lock_workflow_requires_approval_for_weakening(self):
+        policy = {"version": 1, "decisions": {"merge": {"E1": A, "E2": A}}}
+        self.write_policy(policy)
+        self.assertEqual(self.run_tool("--lock", str(self.lock), "--write-lock")[0], 0)
+        self.write_policy({"version": 1, "decisions": {"merge": {"E1": B}}})
+        status, stderr = self.run_tool("--lock", str(self.lock), "--write-lock")
+        self.assertEqual(status, 1)
+        self.assertIn(
+            'weakening remove merge/E2 - needs approval: add {"change": "remove merge/E2"', stderr
+        )
+        self.assertEqual(json.loads(self.lock.read_text())["policy"], policy)
+        approved = {
+            "version": 1,
+            "decisions": {"merge": {"E1": B}},
+            "approvals": [{"change": "remove merge/E2", **APPROVAL}],
+        }
+        self.write_policy(approved)
+        status, stderr = self.run_tool("--lock", str(self.lock), "--write-lock")
+        self.assertEqual(status, 0, stderr)
+        self.assertIn("weakening remove merge/E2 - approved", stderr)
+        self.assertEqual(self.run_tool("--lock", str(self.lock)), (0, ""))
+
+    def test_invalid_approvals_fail(self):
+        self.write_policy(
+            {
+                "version": 1,
+                "decisions": {"merge": {"E": A}},
+                "approvals": [
+                    {"change": "x", **APPROVAL, "record": "missing.md"},
+                    {"change": "y", "approver": "", "date": "2026-13-01", "record": "r"},
+                ],
+            }
+        )
+        status, stderr = self.run_tool("--lock", str(self.lock))
+        self.assertEqual(status, 1)
+        self.assertIn("approval 0 record missing.md not found", stderr)
+        self.assertIn("approval 1 needs change", stderr)
+        (self.root / "missing.md").write_text("decision\n")
+        self.write_policy(
+            {
+                "version": 1,
+                "decisions": {"merge": {"E": A}},
+                "approvals": [{"change": "x", **APPROVAL, "record": "missing.md"}],
+            }
+        )
+        self.assertEqual(self.run_tool("--lock", str(self.lock))[0], 0)
+
+    def test_compares_against_the_base_commit(self):
+        git = [
+            "git",
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "commit.gpgsign=false",
+        ]
+        subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
+        (self.root / "README").write_text("x\n")
+        subprocess.run([*git, "add", "-A"], cwd=self.root, check=True)
+        subprocess.run([*git, "commit", "-qm", "empty"], cwd=self.root, check=True)
+        first = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        self.write_policy({"version": 1, "decisions": {"merge": {"E1": A, "E2": A}}})
+        self.assertEqual(self.run_tool("--repo", str(self.root), "--base", first)[0], 0)
+        subprocess.run([*git, "add", "-A"], cwd=self.root, check=True)
+        subprocess.run([*git, "commit", "-qm", "policy"], cwd=self.root, check=True)
+        base = subprocess.run(
+            ["git", "rev-parse", "HEAD"], cwd=self.root, check=True, capture_output=True, text=True
+        ).stdout.strip()
+        self.write_policy({"version": 1, "decisions": {"merge": {"E1": A}}})
+        status, stderr = self.run_tool("--repo", str(self.root), "--base", base)
+        self.assertEqual(status, 1)
+        self.assertIn("remove merge/E2", stderr)
+
+    def test_usage_errors(self):
+        self.write_policy({"version": 1, "decisions": {}})
+        self.assertEqual(self.run_tool("--base", "abc")[0], 2)
+        self.lock.write_text("[]")
+        self.assertIn("policy lock must be", self.run_tool("--lock", str(self.lock))[1])
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        status, stderr = self.run_tool("--repo", outside.name, "--base", "abc")
+        self.assertEqual(status, 2)
+        self.assertIn("is not inside", stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()

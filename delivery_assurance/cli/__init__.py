@@ -13,7 +13,7 @@ if TYPE_CHECKING:
     from delivery_assurance.gate import Diagnostic
 
 MAX_TIMEOUT_SECONDS = 86400
-COMMANDS = ("systems", "criteria", "pytest-evidence", "fingerprints")
+COMMANDS = ("systems", "criteria", "pytest-evidence", "fingerprints", "policy-diff")
 
 
 def report(
@@ -94,6 +94,8 @@ def main(argv: list[str] | None = None) -> int:
         from delivery_assurance.cli.pytest_evidence import main as command_main  # noqa: PLC0415
     elif command == "fingerprints":
         from delivery_assurance.cli.fingerprints import main as command_main  # noqa: PLC0415
+    elif command == "policy-diff":
+        from delivery_assurance.cli.policy_diff import main as command_main  # noqa: PLC0415
     else:
         from delivery_assurance.cli.gate import main as command_main  # noqa: PLC0415
 

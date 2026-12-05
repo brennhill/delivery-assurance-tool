@@ -1,5 +1,6 @@
 """Shared validation primitives: identifiers, strict JSON reading, and atomic publication."""
 
+import datetime as dt
 import json
 import re
 import tempfile
@@ -9,6 +10,8 @@ from typing import Any, Never
 
 STABLE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
 FINGERPRINT = re.compile(r"sha256:[0-9a-f]{64}")
+URL = re.compile(r"^https?://\S+$")
+_ISO_DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 INCOMPLETE = 2
 RESULTS_FILE = "DELIVERY_ASSURANCE_RESULTS_FILE"
 """Environment variable naming the fresh file trusted validators append results to."""
@@ -21,6 +24,17 @@ class GateError(ValueError):
 
 def matches(pattern: re.Pattern[str], value: object) -> bool:
     return isinstance(value, str) and pattern.fullmatch(value) is not None
+
+
+def valid_date(text: object) -> bool:
+    """Return whether ``text`` is a real calendar date written as YYYY-MM-DD."""
+    if not isinstance(text, str) or not _ISO_DATE.match(text):
+        return False
+    try:
+        dt.date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
 
 
 def nonblank_strings(values: object) -> bool:

@@ -144,6 +144,32 @@ delivery-assurance fingerprints --policy policy.json --inputs policy.inputs.json
 
 The check exits 1 when a policy digest disagrees with its declared inputs or a declaration matches no required evaluation. It exits 2 for an invalid manifest or input. Evaluations without declared inputs are listed as notes. Run the check in CI so an input edit cannot merge without a policy update through your protected review. A trusted validator recomputes the same digest from the observed inputs with `delivery_assurance.inputs.input_digest(root, paths)`.
 
+### Review weakening policy changes
+
+Removing a required evaluation makes the gate easier to pass, and so does loosening its scope. `policy-diff` classifies every change against a baseline:
+
+- **Strengthening:** adding a decision, an evaluation, a bound, a proof obligation, or a fault, or raising sensitivity.
+- **Refresh:** only digests changed.
+- **Weakening:** any other change, including a shape the tool does not recognize. Examples: removing a decision or evaluation, narrowing a bound, dropping an obligation, accepting an assumption, changing a test, verifier, property, or subject reference, or lowering sensitivity.
+
+Each weakening change needs an approval in the policy's top-level `approvals` list. An approval quotes the exact change string the tool prints, so it cannot cover any other change. Its record is a URL or a file relative to the policy, as with criteria decisions. The gate ignores `approvals`.
+
+```json
+"approvals": [
+  {"change": "remove merge/EVAL-002", "approver": "Owner", "date": "2026-12-05",
+   "record": "https://github.com/org/repo/pull/42"}
+]
+```
+
+```sh
+# CI: compare with the policy at the trusted base commit.
+delivery-assurance policy-diff --policy assurance/policy.json --repo . --base "$BASE"
+# Local: compare with a committed snapshot, and record it once approved.
+delivery-assurance policy-diff --policy assurance/policy.json --lock assurance/policy.lock.json --write-lock
+```
+
+The command exits 1 when a weakening change lacks an approval or an approval is malformed, and 2 for unusable input. Prefer the `--base` form in CI. A pull request can edit the policy and its lock together, but it cannot edit the base commit. The tool checks only the form of an approval record. Your protected review, such as CODEOWNERS on the policy files, authenticates it.
+
 A trusted validator verifies evidence using the project's existing verifier. At the end of its evaluation, it appends a JSON line to the fresh path supplied by the gate in `DELIVERY_ASSURANCE_RESULTS_FILE`. Without that environment variable, a validator can still support standalone `trudag score` by returning its score as usual. The [synthetic validator](examples/tsf/.dotstop_extensions/validators.py) shows the append and score contract.
 
 ```json
