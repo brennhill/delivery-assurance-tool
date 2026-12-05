@@ -12,6 +12,7 @@ from delivery_assurance.evidence.sensitivity.sensitivity_domain import (
     DETECTED,
     ReceiptScope,
     check_sensitivity,
+    receipt_file,
     tested_by,
 )
 from delivery_assurance.evidence.signature.signature_domain import (
@@ -52,6 +53,7 @@ from delivery_assurance.platform.documents import (
     parse_json,
     read_json,
 )
+from delivery_assurance.platform.git import checkout_root
 from delivery_assurance.platform.process import Deadline
 from delivery_assurance.platform.release import tool_version
 
@@ -102,6 +104,8 @@ class GateRequest:
     artifact_digest: str | None = None
     runner_digest: str | None = None
     sensitivity_receipts: Path | None = None
+    source_root: Path | None = None
+    """Checkout that patch faults and generated mutants must match; defaults to the policy's."""
 
 
 @dataclass(frozen=True)
@@ -262,6 +266,7 @@ class TrustChecks:
     attestations: AttestationVerifier | None
     receipts: Path | None
     policy_dir: Path
+    source_root: Path | None = None
 
     def gaps(
         self,
@@ -281,12 +286,19 @@ class TrustChecks:
         declared = self.sensitivity.get(ident)
         if declared is None:
             return gaps, None
-        scope = ReceiptScope(ident, fingerprint, tested_by(result), self.receipts, self.policy_dir)
+        scope = ReceiptScope(
+            ident,
+            fingerprint,
+            tested_by(result),
+            self.receipts,
+            self.policy_dir,
+            self.source_root,
+        )
         faults = check_sensitivity(scope, declared)
         if self.signer is not None and self.receipts is not None:
             for fault, status in faults.items():
                 if status == DETECTED:
-                    receipt = self.receipts / ident / f"{fault}.json"
+                    receipt = receipt_file(self.receipts, ident, fault)
                     problem = signature_problem(str(receipt), self.signer, self.attestations)
                     if problem is not None:
                         faults[fault] = f"fault {fault} receipt signature: {problem}"
@@ -320,6 +332,7 @@ def verify_gate(
             attestations,
             request.sensitivity_receipts,
             request.policy.parent,
+            request.source_root or checkout_root(request.policy.parent),
         )
         try:
             request.log_dir.mkdir(parents=True, exist_ok=True)

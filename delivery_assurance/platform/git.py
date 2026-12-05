@@ -19,6 +19,14 @@ TOPLEVEL_OUTPUT_LIMIT_BYTES = 64 * 1024
 FILE_OUTPUT_LIMIT_BYTES = 16 * 1024 * 1024
 
 
+def checkout_root(path: Path) -> Path | None:
+    """Return the nearest directory at or above ``path`` that holds ``.git``, without running Git."""
+    for directory in (path.resolve(), *path.resolve().parents):
+        if (directory / ".git").exists():
+            return directory
+    return None
+
+
 @dataclass(frozen=True)
 class GitCli:
     """Source control for the systems gate. Output is logged under the caller's run directory."""

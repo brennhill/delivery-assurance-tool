@@ -7,6 +7,7 @@ import json
 import subprocess
 import tempfile
 import unittest
+from decimal import Decimal
 from pathlib import Path
 
 from delivery_assurance.gating.policy_change.policy_change_cli import policy_change_cli_main as main
@@ -149,6 +150,47 @@ class ClassificationTests(unittest.TestCase):
                 (ChangeKind.WEAKENING, "lower sensitivity E"),
                 (ChangeKind.WEAKENING, "remove fault E/f1"),
             },
+        )
+
+    def test_generate_entries(self):
+        """Loosening generated mutants (dat-prd.6) is weakening; tightening is strengthening."""
+        base = {"version": 1, "decisions": {"merge": {"E": A}}}
+        generate = {"paths": ["src/a.py", "src/b.py"], "min_kill_ratio": Decimal("0.8")}
+        before = {**base, "sensitivity": {"E": {"generate": generate}}}
+
+        def edited(**changes):
+            return {**base, "sensitivity": {"E": {"generate": {**generate, **changes}}}}
+
+        looser = edited(paths=["src/a.py"], min_kill_ratio=Decimal("0.75"), max_mutants=49)
+        self.assertEqual(
+            self.changes(before, looser)[0],
+            {
+                (ChangeKind.WEAKENING, "remove generate path E/src/b.py"),
+                (ChangeKind.WEAKENING, "lower min_kill_ratio E"),
+                (ChangeKind.WEAKENING, "lower max_mutants E"),
+            },
+        )
+        self.assertEqual(
+            self.changes(looser, before)[0],
+            {
+                (ChangeKind.STRENGTHENING, "add generate path E/src/b.py"),
+                (ChangeKind.STRENGTHENING, "raise min_kill_ratio E"),
+                (ChangeKind.STRENGTHENING, "raise max_mutants E"),
+            },
+        )
+        self.assertEqual(self.changes(before, edited(max_mutants=50))[0], set())
+        removed = {**base, "sensitivity": {"E": {"faults": [{"id": "f", "patch": "p"}]}}}
+        self.assertIn((ChangeKind.WEAKENING, "remove generate E"), self.changes(before, removed)[0])
+        self.assertIn(
+            (ChangeKind.STRENGTHENING, "add generate E"), self.changes(removed, before)[0]
+        )
+        odd = edited(min_kill_ratio="high")
+        self.assertEqual(
+            self.changes(before, odd)[0], {(ChangeKind.WEAKENING, "change generate E")}
+        )
+        self.assertIn(
+            (ChangeKind.WEAKENING, "lower min_kill_ratio E"),
+            self.changes(before, edited(min_kill_ratio=Decimal("0.79")))[0],
         )
 
     def test_signing_requirement(self):

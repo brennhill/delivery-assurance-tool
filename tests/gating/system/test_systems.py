@@ -7,7 +7,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from delivery_assurance.gating.policy.policy_domain import obligation_fingerprint
+from delivery_assurance.gating.policy.policy_domain import (
+    Fault,
+    fault_digest,
+    obligation_fingerprint,
+)
+from delivery_assurance.platform.digests import file_digest
 from tests.gating.gate.test_gate import ENVIRONMENT, FINGERPRINT, TOOL, receipt, score
 
 
@@ -74,7 +79,7 @@ class SystemsCase(unittest.TestCase):
         target.write_text("changed\n")
         self.commit(path)
 
-    def run_gate(self, *mode, outcomes=None):
+    def run_gate(self, *mode, outcomes=None, verification=None):
         candidate = self.git("rev-parse", "HEAD")
         for name in self.definition["systems"]:
             ident = f"{name}-eval"
@@ -83,6 +88,8 @@ class SystemsCase(unittest.TestCase):
             entry = policy["decisions"]["merge"][ident]
             fingerprint = obligation_fingerprint(ident, entry) if isinstance(entry, dict) else entry
             witness = receipt(ident, outcome, candidate=candidate, fingerprint=fingerprint)
+            if verification is not None:
+                witness["verification"] = verification
             fixture = {
                 "dump": json.dumps({"scores": [score(ident, int(outcome == "pass"))]}),
                 "results": json.dumps(witness) + "\n",
@@ -125,6 +132,54 @@ class SystemsCase(unittest.TestCase):
         self.assertEqual(
             sorted(path.parent.parent.name for path in run.glob("*/*/lint.log")), names
         )
+
+
+class SystemsSourceRootTests(SystemsCase):
+    """``--source-root`` names the checkout whose patched files every system's receipts match.
+
+    Covers dat-prd.9 for the systems command.
+    """
+
+    def test_source_root_overrides_each_system_checkout(self):
+        source = self.repo / "src" / "app.py"
+        source.parent.mkdir()
+        source.write_text("a = 1\n")
+        media = self.root / "media"
+        (media / "f1.patch").write_text(
+            "--- a/src/app.py\n+++ b/src/app.py\n@@ -1 +1 @@\n-a = 1\n+a = 2\n"
+        )
+        sensitivity = {"media-eval": {"faults": [{"id": "f1", "patch": "f1.patch"}]}}
+        policy = media / "policy.json"
+        policy.write_text(
+            json.dumps({**json.loads(policy.read_text()), "sensitivity": sensitivity})
+        )
+        receipts = self.root / "receipts"
+        log = receipts / "media" / "media-eval" / "f1" / "pytest.log"
+        log.parent.mkdir(parents=True)
+        log.write_text("1 failed\n")
+        (log.parent.parent / "f1.json").write_text(
+            json.dumps(
+                {
+                    "evaluation": "media-eval",
+                    "test": "tests/test_media.py::test_media",
+                    "fingerprint": FINGERPRINT,
+                    "fault_digest": fault_digest(Fault("f1", patch="f1.patch"), media),
+                    "outcome": "detected",
+                    "log_digest": file_digest(log),
+                    "patched_files": {"src/app.py": file_digest(source)},
+                }
+            )
+        )
+        verification = {"kind": "test", "test": "tests/test_media.py::test_media"}
+        flags = ("--system", "media", "--sensitivity-receipts", str(receipts))
+        result = self.run_gate(*flags, verification=verification)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn(
+            "media/media-eval incomplete - sensitivity: fault f1 patched file src/app.py is missing",
+            result.stderr,
+        )
+        result = self.run_gate(*flags, "--source-root", str(self.repo), verification=verification)
+        self.assertEqual((result.returncode, result.stderr), (0, ""))
 
 
 class SystemsTests(SystemsCase):

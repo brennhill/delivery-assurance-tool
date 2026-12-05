@@ -137,7 +137,7 @@ Coding assistants can guide this flow interactively. See [Onboard with agent ski
 | `delivery-assurance criteria` | Check that criteria have IDs, tests, and passing results | findings | invalid configuration |
 | `delivery-assurance pytest-evidence` | Run one approved test and write candidate-bound evidence | — | the evidence could not be produced |
 | `delivery-assurance pytest-evidence init` | Write and digest the approved runner specification | — | probe or write failed |
-| `delivery-assurance pytest-evidence sensitivity` | Run a required test under each declared fault | — | receipts could not be produced |
+| `delivery-assurance pytest-evidence sensitivity` | Run a required test under each declared fault and, with `--generate`, each generated mutant | a fault went undetected or mutants survived below the kill ratio | receipts could not be produced or a run was incomplete |
 | `delivery-assurance fingerprints` | Check or refresh policy digests from declared inputs | a digest is stale | invalid manifest |
 | `delivery-assurance policy-diff` | Require approval for weakening policy changes | an unapproved weakening or an invalid approval | unusable input, or signed approvals without the verifier |
 | `delivery-assurance verify-decision` | Verify a signed gate decision for a candidate | the signed decision did not pass | the bundle, signer, statement, candidate, or decision cannot be verified |
@@ -303,7 +303,38 @@ delivery-assurance pytest-evidence sensitivity --root "$APPROVED_CHECKOUT" \
 
 The test must be inside the runner's approved harness, and it must pass without any fault before faults are run. Each receipt records its test, and the gate accepts it only for the test that the validator result reports. The command exits 1 when a fault goes undetected and 2 when a fault run is incomplete. Every fault named under `sensitivity` must be required by some decision. Only a completed assertion failure counts as detection. A pass is recorded as undetected. A patch that no longer applies, a patch that touches the approved harness, or a run that does not complete is recorded as incomplete. Each receipt is keyed on the evaluation's policy fingerprint and a digest of the fault, including the patch bytes. The run is reused until the check, its declared inputs, or the fault changes, so it does not need to repeat on every merge.
 
-Pass `--sensitivity-receipts "$PROTECTED/sensitivity"` to the gate. For `systems`, pass a directory with one subdirectory per system. A missing, stale, tampered, or undetected receipt for a `required` evaluation makes the decision incomplete (exit 2). An `advisory` gap appears only in the reviewer summary. Lowering a level or removing a fault is a weakening change for `policy-diff`.
+A patch fault's receipt also records `patched_files`: the SHA-256 of every file the patch modifies, read from the approved checkout before patching. Paths come from the patch's `---` and `+++` headers and must be normalized repository-relative paths. A header with an absolute path, `..`, or a quoted name makes the fault incomplete. A file the patch creates has no digest. The gate recomputes the digests, so editing or deleting a patched file makes the receipt stale until sensitivity runs again. A receipt for a patch fault without matching `patched_files` is stale too. Fixture faults have no patched files.
+
+#### Generated mutants
+
+Hand-written faults show that a check catches the breakages someone thought of. An evaluation can also require its check to kill a share of mutants generated from the source:
+
+```json
+"sensitivity": {
+  "CRITEVAL-IMPORTER_SC1": {
+    "generate": {"paths": ["src/importer.py"], "min_kill_ratio": 0.8, "max_mutants": 50}
+  }
+}
+```
+
+`paths` lists repository-relative Python source files, each ending in .py. `min_kill_ratio` must be above 0 and at most 1. `max_mutants` ranges from 1 to 500 and defaults to 50. An entry can declare `faults`, `generate`, or both. Pass `--generate` to the sensitivity command to run the mutants as well as the declared faults:
+
+```sh
+delivery-assurance pytest-evidence sensitivity --root "$APPROVED_CHECKOUT" \
+  --runner assurance/runner.json --policy assurance/policy.json --decision merge \
+  --evaluation CRITEVAL-IMPORTER_SC1 --test 'tests/test_importer.py::test_importer' \
+  --artifact dist/app.whl --output "$PROTECTED/sensitivity" --generate
+```
+
+The generator uses the Python standard library. It applies these operators: flip a comparison (`==`/`!=`, `<`/`>=`, `>`/`<=`), swap `and` and `or`, remove `not`, flip `True` and `False`, add 1 to an integer constant, and return `None` instead of a value. Each mutant changes one span of one file and leaves the rest of the file unchanged. Mutants are ordered by path, line, column and operator. Only the first `max_mutants` are used. Each mutant ID is a digest of its path, operator, location and replacement, so the same source always yields the same IDs. Each mutant is written over its file in a disposable copy of the checkout, and the test runs as it does for a fault. The command writes one receipt per mutant in the evaluation's .generated directory and a summary next to it in .generated.json. The summary records the kill ratio, the digest of each subject file, and the survivors as `path:line operator`. Only a detected mutant counts as killed, so an incomplete mutant lowers the ratio. The command exits 1 when the ratio is below the minimum and a mutant survived. It exits 2 when the ratio is below the minimum only because of incomplete runs, when a subject is not valid Python, or when the paths yield no mutants.
+
+The gate regenerates the mutants from the current files and requires the summary to list exactly that set. It also requires the subject digests to match, and every mutant log to match its digest. The summary's kill ratio must reach `min_kill_ratio`; a ratio exactly at the minimum passes. Otherwise the evaluation is incomplete (exit 2), and the message lists the survivors. The reviewer summary reports generated mutants under the key `@generated`.
+
+#### Gate the receipts
+
+Pass `--sensitivity-receipts "$PROTECTED/sensitivity"` to the gate. For `systems`, pass a directory with one subdirectory per system. A missing, stale, tampered, or undetected receipt for a `required` evaluation makes the decision incomplete (exit 2). An `advisory` gap appears only in the reviewer summary. The gate reads patched files and mutant subjects from the Git checkout that contains the policy file. It finds that checkout by looking for `.git` in the policy's directory and its parents. Pass `--source-root DIR` to the gate or to `systems` to use another checkout. When no checkout is found, patch faults and generated mutants are incomplete.
+
+For `policy-diff`, these changes are weakening: lowering a level, removing a fault, removing `generate`, removing one of its paths, or lowering `min_kill_ratio` or `max_mutants`. The reverse changes are strengthening.
 
 ### Require signed evidence
 
@@ -655,4 +686,4 @@ Ruff enables all stable rule families with exceptions documented in `pyproject.t
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
 
-Last checked at: 2026-12-05T22:30:53Z
+Last checked at: 2026-12-05T22:33:21Z

@@ -95,7 +95,7 @@ class ReceiptTests(unittest.TestCase):
 
     def scope(self, fingerprint=FINGERPRINT, test=NODE, *, receipts=True):
         directory = self.receipts if receipts else None
-        return ReceiptScope(IDENT, fingerprint, test, directory, self.policy.parent)
+        return ReceiptScope(IDENT, fingerprint, test, directory, self.policy.parent, self.root)
 
     def statuses(self, **scope):
         sensitivity = load_sensitivity(self.policy)[IDENT]
@@ -306,10 +306,12 @@ class GateSensitivityTests(GateCase):
                     "fault_digest": fault_digest(Fault("f1", patch="f1.patch"), self.root),
                     "outcome": "detected",
                     "log_digest": file_digest(log),
+                    "patched_files": {},
                 }
             )
         )
         (self.root / "f1.patch").write_text("patch\n")
+        (self.root / ".git").mkdir()
         result = self.gate_with("required", receipts)
         self.assertEqual((result.returncode, result.stderr), (0, ""))
         self.assertIn("faults detected 1/1", (self.summary_dir() / "summary.md").read_text())

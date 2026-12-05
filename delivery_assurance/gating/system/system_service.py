@@ -334,6 +334,8 @@ class SystemsRequest:
     runner_digest: str | None = None
     sensitivity_receipts: Path | None = None
     """Parent of per-system sensitivity receipt directories."""
+    source_root: Path | None = None
+    """Checkout that patch faults and generated mutants must match, for every system."""
 
 
 @dataclass(frozen=True)
@@ -541,6 +543,7 @@ def _system_gate_request(
         sensitivity_receipts=None
         if request.sensitivity_receipts is None
         else request.sensitivity_receipts / ident,
+        source_root=request.source_root,
     )
 
 

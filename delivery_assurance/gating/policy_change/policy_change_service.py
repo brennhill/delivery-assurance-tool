@@ -16,12 +16,17 @@ adding a new signer; otherwise the current policy's approvers apply.
 
 import json
 from dataclasses import dataclass, field
+from decimal import Decimal
 from enum import Enum
 from pathlib import Path
 from typing import Any
 
 from delivery_assurance.evidence.signature.signature_domain import MessageVerifier
-from delivery_assurance.gating.policy.policy_domain import SignerIdentity, approver_identities
+from delivery_assurance.gating.policy.policy_domain import (
+    DEFAULT_GENERATED_MUTANTS,
+    SignerIdentity,
+    approver_identities,
+)
 from delivery_assurance.platform.documents import URL, GateError, valid_date
 
 IGNORED_KEYS = frozenset({"approvals"})
@@ -174,6 +179,53 @@ def _diff_faults(diff: PolicyDiff, ident: str, prior: Any, current: Any) -> None
         diff.add(ChangeKind.WEAKENING, f"change faults {ident}")
 
 
+def _generate_shape(entry: Any) -> tuple[set[str], Decimal | int, int] | None:
+    """Return a generate entry's paths, kill ratio and mutant cap, or None for another shape."""
+    if not isinstance(entry, dict):
+        return None
+    paths = entry.get("paths")
+    ratio = entry.get("min_kill_ratio")
+    limit = entry.get("max_mutants", DEFAULT_GENERATED_MUTANTS)
+    if (
+        not isinstance(paths, list)
+        or not all(isinstance(path, str) for path in paths)
+        or not isinstance(ratio, int | Decimal)
+        or isinstance(ratio, bool)
+        or type(limit) is not int
+    ):
+        return None
+    return set(paths), ratio, limit
+
+
+def _diff_bound(diff: PolicyDiff, name: str, before: Decimal | int, after: Decimal | int) -> None:
+    if after < before:
+        diff.add(ChangeKind.WEAKENING, f"lower {name}")
+    elif after > before:
+        diff.add(ChangeKind.STRENGTHENING, f"raise {name}")
+
+
+def _diff_generate(diff: PolicyDiff, ident: str, prior: Any, current: Any) -> None:
+    before = prior.get("generate") if isinstance(prior, dict) else None
+    after = current.get("generate") if isinstance(current, dict) else None
+    if before == after:
+        return
+    if before is None or after is None:
+        removed = after is None
+        kind = ChangeKind.WEAKENING if removed else ChangeKind.STRENGTHENING
+        diff.add(kind, f"{'remove' if removed else 'add'} generate {ident}")
+        return
+    old, new = _generate_shape(before), _generate_shape(after)
+    if old is None or new is None:
+        diff.add(ChangeKind.WEAKENING, f"change generate {ident}")
+        return
+    for path in sorted(old[0] - new[0]):
+        diff.add(ChangeKind.WEAKENING, f"remove generate path {ident}/{path}")
+    for path in sorted(new[0] - old[0]):
+        diff.add(ChangeKind.STRENGTHENING, f"add generate path {ident}/{path}")
+    _diff_bound(diff, f"min_kill_ratio {ident}", old[1], new[1])
+    _diff_bound(diff, f"max_mutants {ident}", old[2], new[2])
+
+
 def _diff_sensitivity(diff: PolicyDiff, before: Any, after: Any) -> None:
     old = before if isinstance(before, dict) else {}
     new = after if isinstance(after, dict) else {}
@@ -186,6 +238,7 @@ def _diff_sensitivity(diff: PolicyDiff, before: Any, after: Any) -> None:
         elif rank_after > rank_before:
             diff.add(ChangeKind.STRENGTHENING, f"raise sensitivity {ident}")
         _diff_faults(diff, ident, prior, current)
+        _diff_generate(diff, ident, prior, current)
 
 
 def _diff_approvers(diff: PolicyDiff, before: Any, after: Any) -> None:

@@ -4,7 +4,11 @@ import argparse
 import sys
 from pathlib import Path
 
-from delivery_assurance.evidence.sensitivity.sensitivity_domain import DETECTED
+from delivery_assurance.evidence.sensitivity.sensitivity_domain import (
+    DETECTED,
+    GENERATED,
+    UNDETECTED,
+)
 from delivery_assurance.evidence.sensitivity.sensitivity_service import (
     SensitivityRun,
     git_patch_workspace,
@@ -30,6 +34,11 @@ def sensitivity_cli_main(argv: list[str]) -> int:
     parser.add_argument("--test", required=True, help="exact pytest node ID")
     parser.add_argument("--artifact", type=Path, required=True, help="release artifact file")
     parser.add_argument("--output", type=Path, required=True, help="protected receipt directory")
+    parser.add_argument(
+        "--generate",
+        action="store_true",
+        help="also run the mutants generated from the policy's generate entry",
+    )
     add_limits(parser, "pytest run")
     args = parser.parse_args(argv)
     deadline = Deadline(args.deadline)
@@ -44,6 +53,7 @@ def sensitivity_cli_main(argv: list[str]) -> int:
                 args.artifact.resolve(),
                 args.output.resolve(),
                 args.timeout,
+                generate=args.generate,
             ),
             Runner.load(args.runner),
             git_patch_workspace(deadline),
@@ -53,9 +63,11 @@ def sensitivity_cli_main(argv: list[str]) -> int:
         print(f"delivery-assurance pytest-evidence sensitivity: {error}", file=sys.stderr)
         return 2
     print(directory)  # Pass the parent directory to the gate as --sensitivity-receipts.
-    for fault, outcome in sorted(outcomes.items()):
-        if outcome != DETECTED:
-            print(f"{args.evaluation}/{fault} {outcome}", file=sys.stderr)
-    if "undetected" in outcomes.values():
+    for fault, result in sorted(outcomes.items()):
+        if result.outcome != DETECTED:
+            detail = f": {result.detail}" if fault == GENERATED and result.detail else ""
+            print(f"{args.evaluation}/{fault} {result.outcome}{detail}", file=sys.stderr)
+    observed = {result.outcome for result in outcomes.values()}
+    if UNDETECTED in observed:
         return 1
-    return 2 if any(outcome != DETECTED for outcome in outcomes.values()) else 0
+    return 2 if observed - {DETECTED} else 0

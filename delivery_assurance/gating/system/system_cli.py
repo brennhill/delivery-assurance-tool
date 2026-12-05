@@ -45,6 +45,12 @@ def system_cli_main(argv: list[str]) -> int:
         help="protected sensitivity receipt directory with one subdirectory per system",
     )
     parser.add_argument(
+        "--source-root",
+        type=Path,
+        help="checkout that patch faults and generated mutants must match "
+        "(default: the Git checkout containing the policy)",
+    )
+    parser.add_argument(
         "--environment", required=True, type=nonblank, help="expected verification environment"
     )
     parser.add_argument(
@@ -76,6 +82,7 @@ def system_cli_main(argv: list[str]) -> int:
             artifact_digest=args.artifact_digest,
             runner_digest=args.runner_digest,
             sensitivity_receipts=args.sensitivity_receipts,
+            source_root=args.source_root,
         ),
         GitCli(args.timeout, deadline),
         trudag_scorer(executable, args.timeout, deadline),

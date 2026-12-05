@@ -4,7 +4,8 @@ import hashlib
 import json
 from dataclasses import dataclass
 from decimal import Decimal
-from pathlib import Path
+from fractions import Fraction
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from delivery_assurance.platform.documents import (
@@ -159,10 +160,24 @@ class Fault:
         return {"id": self.id, "fixture": {"env": dict(self.env)}}
 
 
+MAX_GENERATED_MUTANTS = 500
+DEFAULT_GENERATED_MUTANTS = 50
+
+
+@dataclass(frozen=True)
+class Generate:
+    """Mutants generated from repository Python files, and the share the check must kill."""
+
+    paths: tuple[str, ...]
+    min_kill_ratio: Fraction
+    max_mutants: int = DEFAULT_GENERATED_MUTANTS
+
+
 @dataclass(frozen=True)
 class Sensitivity:
     level: str
     faults: tuple[Fault, ...]
+    generate: Generate | None = None
 
     @property
     def required(self) -> bool:
@@ -200,22 +215,72 @@ def _required_evaluation_ids(policy: dict[str, Any]) -> set[str]:
     }
 
 
+def is_repository_path(value: object) -> bool:
+    """Return whether ``value`` is a normalized, relative POSIX path inside a repository."""
+    if not isinstance(value, str) or not value or "\\" in value or "\0" in value:
+        return False
+    path = PurePosixPath(value)
+    return (
+        not path.is_absolute()
+        and path.as_posix() == value
+        and all(part not in {"", ".", ".."} for part in value.split("/"))
+    )
+
+
+GENERATE_FIELDS = frozenset({"paths", "min_kill_ratio", "max_mutants"})
+
+
+def _ratio(value: object) -> Fraction | None:
+    """Read a kill ratio exactly; floats arrive as ``Decimal`` so 0.8 means exactly 4/5."""
+    if not isinstance(value, int | Decimal) or isinstance(value, bool):
+        return None
+    ratio = Fraction(value)
+    return ratio if 0 < ratio <= 1 else None
+
+
+def _generate(ident: str, entry: object) -> Generate:
+    problem = f"sensitivity generate for {ident!r} needs"
+    if (
+        not isinstance(entry, dict)
+        or not {"paths", "min_kill_ratio"} <= entry.keys() <= GENERATE_FIELDS
+    ):
+        raise GateError(f"{problem} paths and min_kill_ratio, and optionally max_mutants")
+    paths = entry["paths"]
+    if (
+        not isinstance(paths, list)
+        or not paths
+        or not all(is_repository_path(path) and path.endswith(".py") for path in paths)
+        or len(set(paths)) != len(paths)
+    ):
+        raise GateError(f"{problem} distinct repository-relative .py paths")
+    ratio = _ratio(entry["min_kill_ratio"])
+    if ratio is None:
+        raise GateError(f"{problem} min_kill_ratio above 0 and at most 1")
+    limit = entry.get("max_mutants", DEFAULT_GENERATED_MUTANTS)
+    if type(limit) is not int or not 1 <= limit <= MAX_GENERATED_MUTANTS:
+        raise GateError(f"{problem} max_mutants from 1 to {MAX_GENERATED_MUTANTS}")
+    return Generate(tuple(paths), ratio, limit)
+
+
 def _sensitivity_entry(ident: str, entry: object) -> Sensitivity:
     if (
         not matches(STABLE_ID, ident)
         or not isinstance(entry, dict)
-        or entry.keys() - {"level"} != {"faults"}
+        or not entry.keys() & {"faults", "generate"}
+        or entry.keys() - {"level", "faults", "generate"}
         or entry.get("level", "required") not in SENSITIVITY_LEVELS
-        or not isinstance(entry["faults"], list)
-        or not entry["faults"]
+        or not isinstance(entry.get("faults", []), list)
+        or ("faults" in entry and not entry["faults"])
     ):
         raise GateError(
-            f"sensitivity for {ident!r} needs a fault list and level required or advisory"
+            f"sensitivity for {ident!r} needs a fault list or generate, "
+            "and level required or advisory"
         )
-    faults = tuple(_fault(ident, fault) for fault in entry["faults"])
+    faults = tuple(_fault(ident, fault) for fault in entry.get("faults", []))
     if len({fault.id for fault in faults}) != len(faults):
         raise GateError(f"sensitivity faults for {ident!r} need distinct ids")
-    return Sensitivity(entry.get("level", "required"), faults)
+    generate = _generate(ident, entry["generate"]) if "generate" in entry else None
+    return Sensitivity(entry.get("level", "required"), faults, generate)
 
 
 def load_sensitivity(path: Path) -> dict[str, Sensitivity]:
