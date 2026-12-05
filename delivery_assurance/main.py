@@ -3,7 +3,7 @@
 import sys
 from collections.abc import Callable
 
-from delivery_assurance import evidence, gating, onboarding, traceability
+from delivery_assurance import evidence, gating, onboarding, outcomes, traceability
 from delivery_assurance.platform.documents import INCOMPLETE
 from delivery_assurance.platform.release import tool_version
 
@@ -14,6 +14,7 @@ def _commands() -> dict[str, Callable[[list[str]], int]]:
         **evidence.commands(),
         **traceability.commands(),
         **onboarding.commands(),
+        **outcomes.commands(),
     }
 
 

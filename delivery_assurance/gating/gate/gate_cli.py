@@ -37,6 +37,7 @@ Other commands (each accepts --help):
   fingerprints                          derive policy digests
   policy-diff                           review weakening policy changes
   verify-decision                       check a signed decision
+  outcomes                              admit and compile Outcome Contracts
 """
 
 

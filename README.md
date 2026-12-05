@@ -152,12 +152,13 @@ Coding assistants can guide this flow interactively. See [Onboard with agent ski
 | `delivery-assurance fingerprints` | Check or refresh policy digests from declared inputs | a digest is stale | invalid manifest |
 | `delivery-assurance policy-diff` | Require approval for weakening policy changes | an unapproved weakening or an invalid approval | unusable input, or signed approvals without the verifier |
 | `delivery-assurance verify-decision` | Verify a signed gate decision for a candidate | the signed decision did not pass | the bundle, signer, statement, candidate, or decision cannot be verified |
+| `delivery-assurance outcomes` | Plan, lock, admit, select, compile or publish owner-local Outcome Contracts (`plan`, `jobs`, `compile`, `admit`, `lock`, `affected`, `publish`) | — | a declaration, admission, selection or publication check failed |
 
 Every command accepts `--help`.
 
 ## Install
 
-The wrapper supports Python 3.11+ and has no runtime Python dependencies. Install it from the versioned Git release. Install the `trudag` CLI separately. The integration test uses Eclipse TSF tag `v2026.01.28-01` (`trustable` version `2026.1.28.post1`), tested with Python 3.12.
+The wrapper supports Python 3.11+. Its one runtime Python dependency is PyYAML, which `delivery-assurance outcomes` uses to read strict YAML declarations; other commands do not import it. Install it from the versioned Git release. Install the `trudag` CLI separately. The integration test uses Eclipse TSF tag `v2026.01.28-01` (`trustable` version `2026.1.28.post1`), tested with Python 3.12.
 
 ```sh
 python3.12 -m venv .venv
@@ -358,7 +359,7 @@ The gate trusts evidence records in a protected directory. To also authenticate 
 }
 ```
 
-Install the optional verifier with `pip install 'delivery-assurance-tool[sigstore]'`. The core install adds no dependency. Sign each evidence record in CI, writing the bundle beside it as `<record>.sigstore.json`:
+Install the optional verifier with `pip install 'delivery-assurance-tool[sigstore]'`. Without the extra, the install adds only PyYAML. Sign each evidence record in CI, writing the bundle beside it as `<record>.sigstore.json`:
 
 ```sh
 sigstore sign --bundle "$RECORD.sigstore.json" "$RECORD"
@@ -684,6 +685,165 @@ uv run --locked python -m examples.importer_demo "$(mktemp -d)/pass" --trudag "$
 
 Use `--scenario fail` to remove rollback protection. The test observes the database after rejection and the gate exits 1. `--scenario skipped` and `--scenario stale` exercise exit 2. Each run keeps the candidate artifact, approved graph, verifier receipt, and logs in the output directory.
 
+## Outcome Contracts
+
+The native [Outcome Contracts design](docs/OUTCOME-CONTRACTS-PROPOSAL.md) adds
+owner-local contracts for observable business operations. The tool compiles a
+protected inventory, explicit effect/scenario/clause/criterion bindings and
+positive/negative controls into existing TSF decisions. Executable assertions
+remain ordinary native tests; declarations never contain shell commands or a new
+assertion language. JSON and strict YAML resolve to the same normalized model.
+
+```sh
+delivery-assurance outcomes plan --catalog outcomes/catalog.yaml --root .
+delivery-assurance outcomes lock --catalog outcomes/catalog.yaml --root .
+delivery-assurance outcomes admit --catalog outcomes/catalog.yaml --root . \
+  --inventory "$PROTECTED_INVENTORY" --approved-lock "$APPROVED_LOCK" --findings "$PROTECTED_FINDINGS"
+delivery-assurance outcomes jobs --catalog outcomes/catalog.yaml --root . \
+  --decision merge --candidate "$CANDIDATE" --environment "$ENVIRONMENT"
+delivery-assurance outcomes compile --catalog outcomes/catalog.yaml --root . --decision merge
+```
+
+The lock is a preview, not approval. Admission requires an independently approved
+exact operation inventory, definition lock (including profile and anchors), and
+a fresh findings document with an empty `open` list. `plan` can report missing
+native selectors; `jobs` and `compile` refuse them. None of these commands claims
+business verification.
+
+### Protected profiles and system selection
+
+The built-in `deterministic-pilot-v1` profile remains available. For a product
+profile, provide `--profile` with an independently approved YAML/JSON declaration;
+the catalog must name the exact profile ID. Example:
+
+```yaml
+version: 1
+id: product-read-v1
+phases: [merge, pre-release]
+obligations:
+  delivered-result: {kind: outcome, boundary: read, capability: native-test-result-v1}
+  durability: {kind: preservation, boundary: persistence}
+capabilities:
+  native-test-v1: [native-test-result-v1]
+```
+
+A named obligation selects clauses by kind and/or scenario, and optionally
+requires all paired positive/control proofs to observe a boundary and declare a
+registered capability. Each operation must satisfy it or carry an explicit
+`dispositions: [{obligation: durability, status: not_applicable, reason: ...,
+approval: ...}]` entry included in the reviewed lock. An `unresolved` disposition
+blocks; approval references are not self-authenticating. The controller registers
+capability verifiers with its `ProtectedFileEvidence`; undeclared/unsupported or
+unverified capabilities remain incomplete. This version supports whole-operation
+dispositions; scoped dispositions and inventory exclusions are not silently
+accepted.
+
+`outcomes affected` takes the same protected admission inputs, plus
+`--system-plan PLAN --base COMMIT --revision COMMIT`. It reuses the existing
+system graph's conservative impact selection and broadens selection for declared
+proof dependencies, definition files and operation anchors. The controller can use
+`select_affected` to produce the selected admitted operation view and then
+`plan_jobs`/`verify_phase`. An empty selection is not a passing business outcome. Selected views cannot certify
+full-inventory completion; pre-release/full decision aggregation requires the fully
+admitted inventory. Changes to catalog/contract/proof declarations select all owners.
+
+### Significant asynchronous operations
+
+A protected inventory and approved owner contract must classify significant asynchronous
+operations with `significance: [asynchronous, ...]`; the protected inventory's
+`asynchronous_operations` list independently must match. They must include `concurrency` in the
+existing Outcome Contract (not another manifest). See the [concurrency contract definition](docs/OUTCOME-CONTRACTS-PROPOSAL.md#significant-asynchronous-operation-invariants).
+The admission validator requires lifecycle and typed identity/metadata declarations, actual-use
+validation, atomic conditional publication where applicable, explicit applicability of boundary
+roles, independent race clauses with verified native positive and negative controls, and a
+replay/recovery clause. The existing contract lock and leaf fingerprints include these rules.
+A change to the approved declaration requires renewed approval. A synchronous operation does not
+need this section. Static declaration admission is not proof of runtime correctness: the controller
+must discover and review the actual boundary inventory and ensure the approved native tests pause,
+mutate and resume the real persistence path, and verify the resulting state. The native evidence
+verifier rejects missing control, wrong candidate or a counterexample accepted by the oracle.
+
+### Resource-intensive operations
+
+Classify resource-intensive operations independently in the protected inventory's
+`resource_intensive_operations` (and separately list cancellable members in
+`cancellable_resource_operations`). Each must have `significance: [resource-intensive, ...]`
+and a `resources` section in its Outcome Contract. Both inventory lists are required when
+resource contracts are present, including an explicit empty cancellation list when appropriate.
+Observed workload sizes, project-owned ceilings and growth bounds, admission capacity,
+unrelated-operation responsiveness and cancellation resource lifetime each have exact native
+positive/negative proofs. See the [resource contract schema and review requirements](docs/OUTCOME-CONTRACTS-PROPOSAL.md#resource-intensive-operation-safety).
+The reviewed budget document is itself a proof-definition input; changing a limit
+invalidates the approval and native receipt fingerprints. There is no universal memory,
+CPU, elapsed-time or concurrency threshold, nor a new testing language.
+
+### Exact native tests and protected receipts
+
+`delivery_assurance/outcomes/native_receipt/native_receipt_service.py` adds one concrete `native-test-v1` adapter for
+an exact pytest test/case representing **one approved assertion boundary**.
+The positive and negative controls use the same test function and approved
+oracle files, with distinct case selectors. For this single-assertion adapter,
+verify prerequisite technical success and target identity in test setup before the
+semantic assertion; a setup error does not qualify as a counterexample. `run_pytest_case` runs a native pytest
+reporting hook in an already isolated worker; `issue_native_receipt` checks exact
+setup/call/teardown, successful execution or assertion failure, observed input
+identity, approved oracle digest, and writes a write-once receipt and native
+log/report artifacts to the controller-owned store. An unrelated exception,
+setup failure, skipped/xfail, no test, wrong case or timeout is not semantic proof.
+The optional `native-test-result-v1` capability uses `verify_native_capability`
+to independently recheck the scoped artifact report. The worker loads the reporting hook as a
+pytest plugin by module path: `python -m pytest -p
+delivery_assurance.outcomes.native_receipt.gateways.native_pytest_observer
+--outcome-native-report REPORT -q SELECTOR`, so the worker interpreter must have this package
+installed.
+
+The deployment controller must establish the actual `ExecutionInputs` from its
+trusted runner identity, immutable candidate components, environment and input
+manifest (not copied from expected values), and prevent candidate execution from
+writing the protected receipt store. `run_pytest_case` alone does not sandbox or
+authenticate the worker; local tests prove the framework/reporting boundary, not
+production CI authority. Multi-assertion observations, external state and human
+adjudication require separately approved native capability adapters. No arbitrary
+report JSON is promoted to evidence by a candidate CLI. `ProtectedFileEvidence`
+validates scoped issuer, input digest, freshness, artifact hashes and registered
+capability observations. The controller can use `verify_phase`, `complete`, and
+`leaf_validator` for standard TSF scoring. The integration test runs real native
+pytest positive/negative cases and detects a wrongly accepted counterexample;
+the graph test runs the generated leaf through the real TruDag gate.
+
+### Where the controller API lives
+
+The controller-facing functions live in the `outcomes` context, one feature per concern:
+`load_catalog`, `select_affected` (`delivery_assurance/outcomes/contract/contract_service.py`),
+`admit`, `contract_lock` and `plan_jobs` (`delivery_assurance/outcomes/contract/contract_domain.py`),
+`compile_outcomes`, `graph_preview` and `policy_delta`
+(`delivery_assurance/outcomes/outcome_graph/outcome_graph_domain.py`), `check_graph` and
+`publish_graph` (`delivery_assurance/outcomes/outcome_graph/outcome_graph_service.py`),
+`evaluate_clause`, `verify_phase` and `complete`
+(`delivery_assurance/outcomes/phase_evidence/phase_evidence_domain.py`), `ProtectedFileEvidence`
+and `leaf_validator` (`delivery_assurance/outcomes/phase_evidence/phase_evidence_service.py`), and
+the native adapter above. Declarations are read by
+`delivery_assurance/outcomes/outcome_declaration/outcome_declaration_service.py`.
+
+### Generated graphs
+
+`outcomes publish` takes protected admission inputs and a controller-selected
+`--owner`, `--workspace`, `--policy` and `--decision`. It publishes missing owner
+leaves in an existing **protected staging graph**, registers native TruDag items,
+links local criterion claims, validates links and runs `trudag manage lint
+--fail-on-error` before updating policy. It refuses changes to existing protected
+fingerprints, stale items, retirement and missing parents; changed meanings and
+retirement require separate review. It does not commit/push or replace human
+approval, and the stage must be discarded or repaired after a failed command.
+`check_graph` verifies generated files/policy against compilation. Existing criteria
+and unrelated decision policy entries are preserved.
+
+Production enrollment still requires actual controller authorization, protected
+execution/storage, authoritative inventory, approved semantic findings resolution,
+qualified observation capabilities and review of generated graph changes. This
+feature is opt-in; it never automatically claims product compliance or replaces
+existing checks.
+
 ## CI/CD integration and trust boundary
 
 Run the gate as a required job or promotion step under a trusted workflow or deployment controller. Keep its exit status, and retain the entire log directory as a build artifact on both success and failure. Raw validator and tool logs inherit the sensitivity of the input evidence. Apply the same access controls and retention rules to the logs.
@@ -776,4 +936,4 @@ Ruff enables all stable rule families with exceptions documented in `pyproject.t
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
 
-Last checked at: 2026-12-05T22:45:03Z
+Last checked at: 2026-12-05T23:24:00Z

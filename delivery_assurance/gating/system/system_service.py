@@ -7,7 +7,7 @@ import tempfile
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Any, NotRequired, Protocol, TypedDict, cast
 
 from delivery_assurance.evidence.fingerprint.fingerprint_service import load_inputs
@@ -34,6 +34,7 @@ from delivery_assurance.gating.policy.policy_domain import (
     required_evaluations,
 )
 from delivery_assurance.gating.summary.summary_service import decision_result, write_summary
+from delivery_assurance.gating.system.system_domain import prefixes
 from delivery_assurance.platform.digests import file_digest
 from delivery_assurance.platform.documents import (
     INCOMPLETE,
@@ -57,22 +58,6 @@ class System(TypedDict):
     paths: list[str]
     depends_on: list[str]
     inputs: NotRequired[Path]
-
-
-def prefixes(values: object, label: str) -> list[str]:
-    if not isinstance(values, list) or not all(
-        isinstance(value, str)
-        and value
-        and "\\" not in value
-        and "\x00" not in value
-        and value == PurePosixPath(value).as_posix()
-        and not value.startswith("/")
-        and value != "."
-        and ".." not in value.split("/")
-        for value in values
-    ):
-        raise GateError(f"{label} must list normalized repository-relative path prefixes")
-    return values
 
 
 @dataclass(frozen=True)
