@@ -1,0 +1,71 @@
+"""Gate a delivery decision on explicitly required Eclipse TSF evaluations."""
+
+from pathlib import Path
+
+from delivery_assurance.adapters.process import Deadline
+from delivery_assurance.adapters.trudag import TruDagScorer
+from delivery_assurance.cli import (
+    GateParser,
+    add_limits,
+    nonblank,
+    report,
+    report_all,
+    resolve_executable,
+    sha256_digest,
+)
+from delivery_assurance.core import INCOMPLETE, GateError
+from delivery_assurance.gate import GATE, GateRequest, verify_gate
+
+
+def main(argv: list[str]) -> int:
+    parser = GateParser(
+        prog="delivery-assurance",
+        description=__doc__,
+        allow_abbrev=False,
+        epilog="Use 'delivery-assurance systems --help' to verify independent application graphs and "
+        "'delivery-assurance criteria --help' to link requirement criteria to tests.",
+    )
+    parser.add_argument("--workspace", required=True, type=Path, help="trusted TSF Git checkout")
+    parser.add_argument("--policy", required=True, type=Path, help="trusted versioned policy JSON")
+    parser.add_argument(
+        "--decision", required=True, type=nonblank, help="policy decision to evaluate"
+    )
+    parser.add_argument(
+        "--candidate", required=True, type=nonblank, help="expected immutable candidate identity"
+    )
+    parser.add_argument("--artifact-digest", type=sha256_digest, help="expected release artifact")
+    parser.add_argument("--runner-digest", type=sha256_digest, help="expected runner spec digest")
+    parser.add_argument(
+        "--environment",
+        required=True,
+        type=nonblank,
+        help="expected verification environment identity",
+    )
+    parser.add_argument(
+        "--log-dir", required=True, type=Path, help="parent directory for per-run logs"
+    )
+    parser.add_argument(
+        "--trudag", default="trudag", help="trusted trudag executable (default: trudag on PATH)"
+    )
+    add_limits(parser, "trudag command")
+    args = parser.parse_args(argv)
+    try:
+        executable = resolve_executable(args.trudag)
+    except GateError as error:
+        report(GATE, INCOMPLETE, str(error))
+        return INCOMPLETE
+    result = verify_gate(
+        GateRequest(
+            workspace=args.workspace,
+            policy=args.policy,
+            decision=args.decision,
+            candidate=args.candidate,
+            environment=args.environment,
+            log_dir=args.log_dir,
+            artifact_digest=args.artifact_digest,
+            runner_digest=args.runner_digest,
+        ),
+        TruDagScorer(executable, args.timeout, Deadline(args.deadline)),
+    )
+    report_all(result.diagnostics)
+    return result.status

@@ -11,7 +11,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from delivery_assurance_criteria import Config, check_result, main, scan
+from delivery_assurance.cli.criteria import main
+from delivery_assurance.criteria import Config, check_result, scan
 
 DOC = """# Notifications
 

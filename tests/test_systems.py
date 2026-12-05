@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from test_gate import ENVIRONMENT, FINGERPRINT, ROOT, TOOL, receipt, score
+from test_gate import ENVIRONMENT, FINGERPRINT, TOOL, receipt, score
 
 from delivery_assurance import obligation_fingerprint
 
@@ -96,7 +96,8 @@ class SystemsTests(unittest.TestCase):
         return subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "delivery_assurance.py"),
+                "-m",
+                "delivery_assurance",
                 "systems",
                 "--plan",
                 str(self.plan),

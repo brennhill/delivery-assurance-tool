@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -87,7 +88,8 @@ def write_receipt(workspace: Path, outcome: str, current_fingerprint: str) -> No
 def gate_command(workspace: Path, policy: Path, log_dir: Path, trudag: str) -> list[str]:
     return [
         sys.executable,
-        str(ROOT / "delivery_assurance.py"),
+        "-m",
+        "delivery_assurance",
         "--workspace",
         str(workspace),
         "--policy",
@@ -125,7 +127,11 @@ def main() -> int:
     write_policy(policy, current_fingerprint)
     write_receipt(workspace, args.outcome, current_fingerprint)
     command = gate_command(workspace, policy, args.directory / "logs", trudag)
-    return subprocess.run(command, check=False).returncode
+    environment = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(filter(None, [str(ROOT), os.environ.get("PYTHONPATH")])),
+    }
+    return subprocess.run(command, check=False, env=environment).returncode
 
 
 if __name__ == "__main__":

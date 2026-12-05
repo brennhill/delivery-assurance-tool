@@ -21,11 +21,11 @@ The wrapper supports Python 3.11+ and has no runtime Python dependencies. Instal
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.3.1'
+python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.4.0'
 python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb1953b568445ca246d2932c073b0b70f934'
 ```
 
-From a source checkout, `python3 delivery_assurance.py --help` also works. Use `--trudag /absolute/path/to/trudag` if the trusted executable is outside your `PATH`. Pin the gate and TSF revisions in CI and validate upgrades against your graph.
+From a source checkout, `python3 -m delivery_assurance --help` also works. Use `--trudag /absolute/path/to/trudag` if the trusted executable is outside your `PATH`. Pin the gate and TSF revisions in CI and validate upgrades against your graph.
 
 ## Onboard with agent skills
 
@@ -63,7 +63,7 @@ delivery-assurance \
   --log-dir /trusted/artifacts/delivery-assurance
 ```
 
-The gate runs `trudag manage lint --fail-on-error` followed by `trudag score --validate --dump PATH` in the TSF checkout. Set `--timeout` to change the 300-second limit per command. Each run gets a fresh log directory containing the full merged stdout and stderr for each attempted command, the score dump, and any validator results. The gate reports only actionable failures to stderr, sorted by stable evaluation ID. Decision-wide failures use `@gate`. Where available, diagnostics include evidence and log locations.
+The gate runs `trudag manage lint --fail-on-error` followed by `trudag score --validate --dump PATH` in the TSF checkout. Set `--timeout` to change the 300-second limit per command, and `--deadline` to bound the whole run across every subprocess. A run that reaches either limit stops the tool's process group and is incomplete. Each run gets a fresh log directory containing the full merged stdout and stderr for each attempted command, the score dump, and any validator results. The gate reports only actionable failures to stderr, sorted by stable evaluation ID. Decision-wide failures use `@gate`. Where available, diagnostics include evidence and log locations.
 
 ## Verify an application or selected systems
 
@@ -207,7 +207,7 @@ delivery-assurance criteria --root . --config criteria.json --changed $(git diff
 
 ### Emit TSF claims from criteria
 
-`--emit-tsf DIR` writes one claim (`CRIT-<ID>.md`) and one leaf evaluation (`CRITEVAL-<ID>.md`) per active criterion into a TSF workspace. The evaluation lists the linked tests as evidence (`type: criterion_evidence`) and references their files. Its configuration carries a fingerprint over the criterion text and the linked test files; `delivery_assurance_criteria.criterion_fingerprint` computes the same value for your trusted validator. With `--policy FILE [--decision merge]` the command also replaces the generated `CRITEVAL-*` entries of that decision with the current fingerprints, so editing a criterion or its tests makes old evidence stale at the gate.
+`--emit-tsf DIR` writes one claim (`CRIT-<ID>.md`) and one leaf evaluation (`CRITEVAL-<ID>.md`) per active criterion into a TSF workspace. The evaluation lists the linked tests as evidence (`type: criterion_evidence`) and references their files. Its configuration carries a fingerprint over the criterion text and the linked test files; `delivery_assurance.criteria.criterion_fingerprint` computes the same value for your trusted validator. With `--policy FILE [--decision merge]` the command also replaces the generated `CRITEVAL-*` entries of that decision with the current fingerprints, so editing a criterion or its tests makes old evidence stale at the gate.
 
 A criterion proved by checks gets an evaluation of type `criterion_evidence` that lists each check with its recorded-result path. Record each run where the check executes:
 
@@ -216,7 +216,7 @@ make check > check.log 2>&1; status=$?
 delivery-assurance criteria --record-check make-check --candidate "$(git rev-parse HEAD)" --exit-code $status --log check.log
 ```
 
-The record holds the check's declaration, the candidate, the exit code and the log's fingerprint. `delivery_assurance_criteria.check_result(root, results, check, candidate)` gives your trusted validator `pass`, `fail` or `incomplete`. An absent record, another candidate, a changed declaration or a log that no longer matches its fingerprint is `incomplete`, so stale evidence never passes. Decided and pending criteria get no evaluation.
+The record holds the check's declaration, the candidate, the exit code and the log's fingerprint. `delivery_assurance.criteria.check_result(root, results, check, candidate)` gives your trusted validator `pass`, `fail` or `incomplete`. An absent record, another candidate, a changed declaration or a log that no longer matches its fingerprint is `incomplete`, so stale evidence never passes. Decided and pending criteria get no evaluation.
 
 Generated files carry `generated-by: delivery-assurance criteria` in their front matter. Only those files are rewritten or removed; a hand-written claim with the same name stops the run with exit 2. The command prints the `trudag manage add-item`, `create-link` and `remove-item` commands for new and retired items; run them in the workspace to update the graph.
 
@@ -233,7 +233,7 @@ The test must already be linked to the active criterion by a supported marker. T
 
 ### Run and validate a pytest evaluation
 
-Install the package and pinned pytest version in the protected verification environment. Create a trusted runner JSON file with `python` and `config` paths, `pytest_version`, and the approved SHA-256 values `python_digest` and `configuration_digest`. Pin the installed runner code with `toolchain_digest`, obtained from `python -I -m delivery_assurance_pytest_worker --fingerprint` in the approved environment. Add `harness_inputs` with checkout-relative files and directories that cover the test, fixtures, plugins, and helpers. Set `harness_digest` using `delivery_assurance_pytest.harness_digest(root, tuple(harness_inputs))` on the approved checkout. Keep outputs outside those inputs. The producer verifies the harness before and after execution. Runner paths are resolved from the runner JSON file.
+Install the package and pinned pytest version in the protected verification environment. Create a trusted runner JSON file with `python` and `config` paths, `pytest_version`, and the approved SHA-256 values `python_digest` and `configuration_digest`. Pin the installed runner code with `toolchain_digest`, obtained from `python -I -m delivery_assurance.adapters.pytest_worker --fingerprint` in the approved environment. Add `harness_inputs` with checkout-relative files and directories that cover the test, fixtures, plugins, and helpers. Set `harness_digest` using `delivery_assurance.pytest_evidence.harness_digest(root, tuple(harness_inputs))` on the approved checkout. Keep outputs outside those inputs. The producer verifies the harness before and after execution. Runner paths are resolved from the runner JSON file.
 
 ```sh
 DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$(
@@ -288,6 +288,8 @@ uv run --locked coverage run -m unittest discover -s tests -v
 uv run --locked coverage report
 uv run --locked python scripts/check_evidence_mutations.py
 ```
+
+Measure startup, gate, systems, and criteria resource use with `uv run --locked python scripts/measure_resources.py --trudag "$TRUDAG"`. [Resource budgets](docs/resource-budgets.md) records the representative workloads, budgets, and measured baseline.
 
 Ruff enables all stable rule families with exceptions documented in `pyproject.toml` and at individual call sites. Mypy runs in strict mode on the package and demo with Python 3.11 as the target. Coverage includes branches and Python subprocesses launched by the CLI tests. The full suite must reach 94% combined line and branch coverage.
 

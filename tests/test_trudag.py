@@ -36,7 +36,8 @@ class TrudagTests(unittest.TestCase):
             )
             command = [
                 sys.executable,
-                str(demo.ROOT / "delivery_assurance.py"),
+                "-m",
+                "delivery_assurance",
                 "criteria",
                 "--root",
                 str(workspace),
@@ -61,7 +62,7 @@ class TrudagTests(unittest.TestCase):
             policy = root / "policy.json"
             policy.write_text(first)
             subprocess.check_output(
-                [*command[:7], "--policy", str(policy), "--no-lock"], cwd=workspace, text=True
+                [*command[:8], "--policy", str(policy), "--no-lock"], cwd=workspace, text=True
             )
             self.assertEqual(leaf.read_bytes(), original_leaf)
             self.assertEqual(json.loads(policy.read_text()), json.loads(first))
@@ -141,7 +142,8 @@ class TrudagTests(unittest.TestCase):
             system_logs = root / "system-logs"
             systems = [
                 sys.executable,
-                str(demo.ROOT / "delivery_assurance.py"),
+                "-m",
+                "delivery_assurance",
                 "systems",
                 "--plan",
                 str(plan),

@@ -1,0 +1,122 @@
+"""Load decision policies and fingerprint version 2 verification obligations."""
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+
+from delivery_assurance.core import (
+    FINGERPRINT,
+    STABLE_ID,
+    GateError,
+    matches,
+    nonblank_strings,
+    read_json,
+)
+
+OBLIGATION_POLICY_VERSION = 2
+SYSTEM_ASSUMPTION_PREFIX = "system:"
+OBLIGATION_FIELDS = frozenset(
+    {"property", "assumptions", "subject", "verifier", "configuration", "evaluation"}
+)
+
+
+def valid_verification(scope: object) -> bool:
+    if not isinstance(scope, dict):
+        return False
+    match scope:
+        case {"kind": "test", "test": str(test)}:
+            return scope.keys() == {"kind", "test"} and bool(test.strip())
+        case {"kind": "bounded-model", "bounds": dict(bounds)}:
+            return (
+                scope.keys() == {"kind", "bounds"}
+                and bool(bounds)
+                and all(
+                    isinstance(key, str) and key.strip() and type(value) is int and value >= 0
+                    for key, value in bounds.items()
+                )
+            )
+        case {
+            "kind": "implementation-proof",
+            "obligations": obligations,
+            "assumptions": assumptions,
+        }:
+            return (
+                scope.keys() == {"kind", "obligations", "assumptions"}
+                and bool(obligations)
+                and nonblank_strings(obligations)
+                and nonblank_strings(assumptions)
+            )
+    return False
+
+
+@dataclass(frozen=True)
+class EvaluationRequirement:
+    fingerprint: str
+    verification: object = None
+    property_ref: str | None = None
+    assumptions: tuple[str, ...] = ()
+
+
+def obligation_fingerprint(ident: str, definition: object) -> str:
+    """Validate a version 2 obligation and fingerprint its complete definition."""
+    if (
+        not isinstance(definition, dict)
+        or definition.keys() - {"verification"} != OBLIGATION_FIELDS
+    ):
+        raise GateError(
+            f"invalid verification obligation {ident!r}, expected "
+            f"{', '.join(sorted(OBLIGATION_FIELDS))}"
+        )
+    for field in ("property", "subject", "verifier"):
+        value = definition[field]
+        if not isinstance(value, str) or not value.strip():
+            raise GateError(f"verification obligation {ident!r} requires a versioned {field}")
+    for field in ("configuration", "evaluation"):
+        if not matches(FINGERPRINT, definition[field]):
+            raise GateError(f"verification obligation {ident!r} requires a SHA-256 {field} digest")
+    if not nonblank_strings(definition["assumptions"]):
+        raise GateError(f"verification obligation {ident!r} requires a list of assumptions")
+    if "verification" in definition and not valid_verification(definition["verification"]):
+        raise GateError(f"verification obligation {ident!r} has an invalid verification scope")
+    payload = {"version": OBLIGATION_POLICY_VERSION, "id": ident, "definition": definition}
+    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return "sha256:" + hashlib.sha256(encoded).hexdigest()
+
+
+def required_evaluations(path: Path, decision: str) -> dict[str, EvaluationRequirement]:
+    policy = read_json(path, "policy")
+    version = policy.get("version") if isinstance(policy, dict) else None
+    if type(version) is not int or version not in (1, OBLIGATION_POLICY_VERSION):
+        raise GateError("use a policy with integer version 1 or 2")
+    decisions = policy.get("decisions")
+    required = decisions.get(decision) if isinstance(decisions, dict) else None
+    if not isinstance(required, dict) or not required:
+        raise GateError(f"declare required evaluation IDs for decision {decision!r}")
+    if version == OBLIGATION_POLICY_VERSION:
+        requirements = {}
+        for ident, definition in required.items():
+            if not matches(STABLE_ID, ident):
+                raise GateError(f"declare a stable evaluation ID for {ident!r}")
+            fingerprint = obligation_fingerprint(ident, definition)
+            requirements[ident] = EvaluationRequirement(
+                fingerprint,
+                definition.get("verification"),
+                definition["property"],
+                tuple(definition["assumptions"]),
+            )
+        return requirements
+    for ident, fingerprint in required.items():
+        if not matches(STABLE_ID, ident) or not matches(FINGERPRINT, fingerprint):
+            raise GateError(
+                f"declare a stable evaluation ID and a SHA-256 fingerprint for {ident!r}"
+            )
+    return {ident: EvaluationRequirement(digest) for ident, digest in required.items()}
+
+
+def has_system_assumptions(required: dict[str, EvaluationRequirement]) -> bool:
+    return any(
+        assumption.startswith(SYSTEM_ASSUMPTION_PREFIX)
+        for item in required.values()
+        for assumption in item.assumptions
+    )

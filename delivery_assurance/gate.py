@@ -1,0 +1,236 @@
+"""Gate a delivery decision on explicitly required Eclipse TSF evaluations."""
+
+import tempfile
+from collections import defaultdict
+from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Protocol, cast
+
+from delivery_assurance.core import (
+    CONTRADICTION,
+    FINGERPRINT,
+    INCOMPLETE,
+    STABLE_ID,
+    GateError,
+    matches,
+    parse_json,
+    read_json,
+)
+from delivery_assurance.policy import (
+    EvaluationRequirement,
+    has_system_assumptions,
+    required_evaluations,
+    valid_verification,
+)
+
+GATE = "@gate"
+VALIDATOR_ORIGINS = {"Validator", "Validator with References"}
+
+
+@dataclass(frozen=True)
+class Diagnostic:
+    """One actionable gate failure for an evaluation, or for the whole decision (``@gate``)."""
+
+    ident: str
+    status: int
+    message: str
+    log: Path | None = None
+    evidence: str | None = None
+
+    def scoped(self, system: str) -> "Diagnostic":
+        return Diagnostic(
+            f"{system}/{self.ident}", self.status, self.message, self.log, self.evidence
+        )
+
+
+def decision_status(diagnostics: list[Diagnostic]) -> int:
+    """Return the decision exit status: a contradiction takes precedence over incompleteness."""
+    return min((item.status for item in diagnostics), default=0)
+
+
+class GraphScorer(Protocol):
+    def lint(self, workspace: Path, log: Path) -> None: ...
+
+    def score(self, workspace: Path, log: Path, dump: Path, results: Path) -> None: ...
+
+
+@dataclass(frozen=True)
+class GateRequest:
+    workspace: Path
+    policy: Path
+    decision: str
+    candidate: str
+    environment: str
+    log_dir: Path
+    artifact_digest: str | None = None
+    runner_digest: str | None = None
+
+
+@dataclass(frozen=True)
+class GateResult:
+    diagnostics: list[Diagnostic]
+    run_dir: Path | None
+
+    @property
+    def status(self) -> int:
+        return decision_status(self.diagnostics)
+
+
+def _index_by_id(records: list[object], label: str) -> defaultdict[str, list[dict[str, object]]]:
+    indexed: defaultdict[str, list[dict[str, object]]] = defaultdict(list)
+    for record in records:
+        ident: object = record.get("id") if isinstance(record, dict) else None
+        if not isinstance(record, dict) or not matches(STABLE_ID, ident):
+            raise GateError(f"invalid evaluation ID in {label}")
+        indexed[cast("str", ident)].append(record)
+    return indexed
+
+
+def load_scores(path: Path) -> defaultdict[str, list[dict[str, object]]]:
+    dump = read_json(path, "trudag score dump")
+    if not isinstance(dump, dict) or not isinstance(dump.get("scores"), list):
+        raise GateError("trudag score dump is missing its scores list")
+    return _index_by_id(dump["scores"], "trudag score dump")
+
+
+def load_results(path: Path) -> defaultdict[str, list[dict[str, object]]]:
+    try:
+        with path.open(encoding="utf-8") as source:
+            records = [parse_json(line) for line in source]
+    except FileNotFoundError:
+        records = []
+    except OSError:
+        raise GateError("could not read validator results") from None
+    except (ValueError, InvalidOperation, RecursionError):
+        raise GateError("invalid JSON line in validator results") from None
+    return _index_by_id(records, "validator results")
+
+
+def check_evaluation(  # noqa: C901, PLR0911, PLR0912
+    scores: list[dict[str, object]], results: list[dict[str, object]], scope: dict[str, object]
+) -> tuple[int, str, str | None]:
+    """Return a status, remediation and evidence pointer for one evaluation."""
+    evidence = None
+    if len(results) == 1:
+        pointer = results[0].get("evidence")
+        if isinstance(pointer, str) and pointer.strip():
+            evidence = pointer
+    problems = []
+    for rows, label in ((results, "validator result"), (scores, "trudag score")):
+        if not rows:
+            problems.append(f"missing {label}")
+        elif len(rows) > 1:
+            problems.append(f"duplicate {label}s")
+    if problems:
+        return INCOMPLETE, ", ".join(problems), evidence
+
+    (result,) = results
+    mismatch = [
+        field
+        for field, expected in scope.items()
+        if (field not in {"runner_digest", "artifact"} or field in result)
+        and result.get(field) != expected
+    ]
+    if (
+        "artifact" in result
+        and "artifact" not in scope
+        and (
+            not matches(FINGERPRINT, result["artifact"]) or result["artifact"] != scope["candidate"]
+        )
+    ):
+        mismatch.append("artifact")
+    if "runner_digest" in result and "runner_digest" not in scope:
+        mismatch.append("runner_digest")
+    if (
+        "verification" in scope
+        and "verification" not in mismatch
+        and not valid_verification(result.get("verification"))
+    ):
+        mismatch.append("verification")
+    if mismatch:
+        fields = ", ".join(mismatch)
+        return (
+            INCOMPLETE,
+            f"stale or mismatched evidence scope ({fields}), regenerate evidence",
+            evidence,
+        )
+    outcome = result.get("outcome")
+    if outcome == "skipped":
+        return INCOMPLETE, "evaluation skipped, run it for this delivery", evidence
+    if outcome == "incomplete":
+        detail = result.get("detail")
+        message = detail if isinstance(detail, str) and detail else "complete evidence verification"
+        return INCOMPLETE, f"evaluation incomplete, {message}", evidence
+    if outcome not in ("pass", "fail") or evidence is None:
+        return INCOMPLETE, "validator result lacks a verified outcome or evidence pointer", evidence
+
+    (score,) = scores
+    origin = score.get("origin")
+    value = score.get("score")
+    if not isinstance(origin, str) or origin not in VALIDATOR_ORIGINS:
+        return INCOMPLETE, "expected a direct validator score, inspect the statement", evidence
+    expected = 1 if outcome == "pass" else 0
+    if type(value) not in (int, Decimal) or value != expected:
+        return (
+            INCOMPLETE,
+            f"trudag score disagrees with verified {outcome}, inspect the validator",
+            evidence,
+        )
+    if outcome == "fail":
+        return CONTRADICTION, "verified evaluation failed, inspect the evidence", evidence
+    return 0, "", None
+
+
+def evidence_scope(request: GateRequest, requirement: EvaluationRequirement) -> dict[str, object]:
+    scope: dict[str, object] = {
+        "candidate": request.candidate,
+        "fingerprint": requirement.fingerprint,
+        "environment": request.environment,
+    }
+    if requirement.verification is not None:
+        scope["verification"] = requirement.verification
+    if request.artifact_digest is not None:
+        scope["artifact"] = request.artifact_digest
+    if request.runner_digest is not None:
+        scope["runner_digest"] = request.runner_digest
+    return scope
+
+
+def verify_gate(
+    request: GateRequest,
+    scorer: GraphScorer,
+    required: dict[str, EvaluationRequirement] | None = None,
+) -> GateResult:
+    """Lint and score the graph, then check every required evaluation's evidence."""
+    log = None
+    run_dir = None
+    try:
+        if required is None:
+            required = required_evaluations(request.policy, request.decision)
+            if has_system_assumptions(required):
+                raise GateError("cross-system assumptions require a systems decision")
+        try:
+            request.log_dir.mkdir(parents=True, exist_ok=True)
+            run_dir = Path(tempfile.mkdtemp(prefix="run-", dir=request.log_dir.absolute()))
+        except OSError:
+            raise GateError(f"could not initialize run logs in {str(request.log_dir)!r}") from None
+        log = run_dir / "lint.log"
+        scorer.lint(request.workspace, log)
+        log = run_dir / "score.log"
+        dump_path = run_dir / "scores.json"
+        results_path = run_dir / "results.jsonl"
+        scorer.score(request.workspace, log, dump_path, results_path)
+        scores = load_scores(dump_path)
+        results = load_results(results_path)
+    except GateError as error:
+        return GateResult([Diagnostic(GATE, INCOMPLETE, str(error), log)], run_dir)
+
+    diagnostics = []
+    for ident, requirement in sorted(required.items()):
+        status, message, evidence = check_evaluation(
+            scores[ident], results[ident], evidence_scope(request, requirement)
+        )
+        if status:
+            diagnostics.append(Diagnostic(ident, status, message, log, evidence))
+    return GateResult(diagnostics, run_dir)

@@ -10,7 +10,7 @@ import time
 import unittest
 from pathlib import Path
 
-from delivery_assurance import obligation_fingerprint, valid_verification
+from delivery_assurance.policy import obligation_fingerprint, valid_verification
 from examples import demo, lease_model
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -99,7 +99,8 @@ class GateTests(unittest.TestCase):
         return subprocess.run(
             [
                 sys.executable,
-                str(ROOT / "delivery_assurance.py"),
+                "-m",
+                "delivery_assurance",
                 "--workspace",
                 str(self.root),
                 "--policy",

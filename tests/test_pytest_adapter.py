@@ -14,20 +14,21 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from delivery_assurance import RESULTS_FILE, GateError
-from delivery_assurance_criteria import TestSelection
-from delivery_assurance_pytest import (
+from delivery_assurance.adapters.pytest_runner import PytestWorkerRunner
+from delivery_assurance.adapters.pytest_worker import TestObservation, toolchain_digest
+from delivery_assurance.cli.pytest_evidence import main
+from delivery_assurance.criteria import TestSelection
+from delivery_assurance.pytest_evidence import (
     EVIDENCE_DIR,
     EvidenceRun,
     PytestResult,
     Runner,
     file_digest,
     harness_digest,
-    main,
     observe_test,
     produce,
 )
-from delivery_assurance_pytest_worker import TestObservation, toolchain_digest
-from delivery_assurance_tsf import pytest_evidence
+from delivery_assurance.tsf import pytest_evidence
 
 NODE = "tests/test_importer.py::test_importer"
 IDENT = "CRITEVAL-IMPORTER_SC1"
@@ -46,6 +47,7 @@ class PytestEvidenceTests(unittest.TestCase):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)
+        self.test_runner = PytestWorkerRunner()
         docs = self.root / "docs" / "goals"
         docs.mkdir(parents=True)
         (docs / "importer.md").write_text(
@@ -88,7 +90,7 @@ class PytestEvidenceTests(unittest.TestCase):
             timeout,
             provenance,
         )
-        return produce(run, Runner.load(self.spec))
+        return produce(run, Runner.load(self.spec), self.test_runner)
 
     def test_fixture_change_requires_new_runner_approval(self):
         self.test.write_text("import pytest\n" + MARKED + "    pass\n")
@@ -108,10 +110,8 @@ class PytestEvidenceTests(unittest.TestCase):
             helper.write_text("# changed during execution\n")
             return PytestResult("pass")
 
-        with (
-            patch("delivery_assurance_pytest.run_test", side_effect=mutate),
-            self.assertRaisesRegex(GateError, "harness changed during verification"),
-        ):
+        self.test_runner = mutate
+        with self.assertRaisesRegex(GateError, "harness changed during verification"):
             self.run_evaluation()
 
     def test_parent_conftest_must_be_in_approved_harness(self):
@@ -180,7 +180,7 @@ class PytestEvidenceTests(unittest.TestCase):
             None,
         )
         self.approve_harness()
-        directory = produce(run, Runner.load(self.spec))
+        directory = produce(run, Runner.load(self.spec), PytestWorkerRunner())
         receipt = json.loads((directory / f"{IDENT}.json").read_text())
         self.assertEqual(receipt["outcome"], "pass")
         self.assertEqual(receipt["verification"]["test"], test)

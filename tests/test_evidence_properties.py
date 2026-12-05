@@ -9,9 +9,10 @@ from unittest.mock import patch
 from hypothesis import given, settings
 from hypothesis import strategies as st
 
-from delivery_assurance import GateError, check_evaluation
-from delivery_assurance_pytest import harness_digest
-from delivery_assurance_pytest_worker import toolchain_digest
+from delivery_assurance import GateError
+from delivery_assurance.adapters.pytest_worker import toolchain_digest
+from delivery_assurance.gate import check_evaluation
+from delivery_assurance.pytest_evidence import harness_digest
 
 DIGEST = "sha256:" + "a" * 64
 FIELDS = ("candidate", "fingerprint", "environment", "artifact", "runner_digest")
@@ -59,7 +60,9 @@ class EvidenceProperties(unittest.TestCase):
                 files=[Path("pytest.py")],
                 locate_file=lambda name: root / name,
             )
-            with patch("delivery_assurance_pytest_worker.distributions", return_value=[package]):
+            with patch(
+                "delivery_assurance.adapters.pytest_worker.distributions", return_value=[package]
+            ):
                 expected = toolchain_digest()
                 module.write_bytes(original + change)
                 self.assertNotEqual(toolchain_digest(), expected)

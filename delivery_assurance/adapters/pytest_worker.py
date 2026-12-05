@@ -69,11 +69,11 @@ class TestObservation:
 
 def main(args: list[str]) -> int:
     if args == ["--fingerprint"]:
-        print(toolchain_digest())  # noqa: T201
+        print(toolchain_digest())
         return 0
     report, node, config, version, approved_toolchain = args
     if toolchain_digest() != approved_toolchain:
-        print("pytest toolchain differs from the approved digest", file=sys.stderr)  # noqa: T201
+        print("pytest toolchain differs from the approved digest", file=sys.stderr)
         return 2
     import pytest  # noqa: PLC0415 — pytest is needed only in the verification environment.
 
@@ -82,7 +82,7 @@ def main(args: list[str]) -> int:
     observer = TestObservation(node)
     status = pytest.main(["-c", config, "--rootdir", str(Path.cwd()), node], plugins=[observer])
     if toolchain_digest() != approved_toolchain:
-        print("pytest toolchain changed during verification", file=sys.stderr)  # noqa: T201
+        print("pytest toolchain changed during verification", file=sys.stderr)
         return 2
     outcome, detail = observer.evaluate(status)
     Path(report).write_text(

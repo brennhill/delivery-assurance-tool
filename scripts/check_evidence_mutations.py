@@ -16,25 +16,25 @@ class Mutation:
 
 
 MUTATIONS = (
-    Mutation("delivery_assurance.py", "if mismatch:", "if False and mismatch:"),
+    Mutation("delivery_assurance/gate.py", "if mismatch:", "if False and mismatch:"),
     Mutation(
-        "delivery_assurance.py",
+        "delivery_assurance/gate.py",
         'if "runner_digest" in result and "runner_digest" not in scope:',
         "if False:",
     ),
     Mutation(
-        "delivery_assurance_pytest.py",
+        "delivery_assurance/pytest_evidence.py",
         "file_digest(path)]",
         '"ignored"]',
     ),
     Mutation(
-        "delivery_assurance_pytest_worker.py",
+        "delivery_assurance/adapters/pytest_worker.py",
         'value = hashlib.file_digest(stream, "sha256").hexdigest()',
         "value = 'ignored'",
     ),
     *(
         Mutation(
-            "delivery_assurance.py",
+            "delivery_assurance/gate.py",
             "and result.get(field) != expected",
             f"and field != {field!r} and result.get(field) != expected",
         )
@@ -42,12 +42,7 @@ MUTATIONS = (
     ),
 )
 ROOT = Path(__file__).resolve().parents[1]
-MODULES = (
-    "delivery_assurance.py",
-    "delivery_assurance_criteria.py",
-    "delivery_assurance_pytest.py",
-    "delivery_assurance_pytest_worker.py",
-)
+PACKAGE = "delivery_assurance"
 
 
 def run_properties(root: Path) -> subprocess.CompletedProcess[str]:
@@ -73,8 +68,9 @@ def run_properties(root: Path) -> subprocess.CompletedProcess[str]:
 def main() -> int:
     with tempfile.TemporaryDirectory(prefix="assurance-mutations-") as directory:
         root = Path(directory)
-        for name in MODULES:
-            shutil.copyfile(ROOT / name, root / name)
+        shutil.copytree(
+            ROOT / PACKAGE, root / PACKAGE, ignore=shutil.ignore_patterns("__pycache__")
+        )
         shutil.copyfile(
             ROOT / "tests" / "test_evidence_properties.py", root / "test_evidence_properties.py"
         )

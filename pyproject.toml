@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "delivery-assurance-tool"
-version = "0.3.1"
+version = "0.4.0"
 description = "Gate delivery decisions on required Eclipse TSF evaluations"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -12,16 +12,13 @@ license = "Apache-2.0"
 license-files = ["LICENSE"]
 
 [project.scripts]
-delivery-assurance = "delivery_assurance:main"
+delivery-assurance = "delivery_assurance.cli:main"
 
 [project.entry-points."trustable.validator.plugins"]
-delivery_assurance = "delivery_assurance_tsf"
+delivery_assurance = "delivery_assurance.tsf"
 
 [tool.setuptools]
-py-modules = [
-    "delivery_assurance", "delivery_assurance_criteria", "delivery_assurance_systems",
-    "delivery_assurance_pytest", "delivery_assurance_pytest_worker", "delivery_assurance_tsf",
-]
+packages = ["delivery_assurance", "delivery_assurance.adapters", "delivery_assurance.cli"]
 
 [dependency-groups]
 dev = [
@@ -54,10 +51,12 @@ ignore = [
 [tool.ruff.lint.per-file-ignores]
 "tests/*.py" = ["ANN", "INP001", "PT", "S101", "S603", "S607"]
 "examples/**/*.py" = ["INP001", "S603"]
-"scripts/*.py" = ["INP001", "T201"]
-# These CLI modules intentionally write terminal output. Gate JSON readers return dynamic data.
-"delivery_assurance.py" = ["ANN401", "T201"]
-"delivery_assurance_criteria.py" = ["T201"]
+# Development scripts run fixed local tools on fixtures they create.
+"scripts/*.py" = ["INP001", "T201", "S603"]
+# CLI handlers own terminal output. Strict JSON readers return dynamic data.
+"delivery_assurance/cli/*.py" = ["T201"]
+"delivery_assurance/core.py" = ["ANN401"]
+"delivery_assurance/adapters/pytest_worker.py" = ["T201"]
 
 [tool.mypy]
 python_version = "3.11"
@@ -66,8 +65,7 @@ explicit_package_bases = true
 warn_unreachable = true
 enable_error_code = ["ignore-without-code", "redundant-expr", "possibly-undefined"]
 files = [
-    "delivery_assurance.py", "delivery_assurance_criteria.py", "delivery_assurance_systems.py",
-    "delivery_assurance_pytest.py", "delivery_assurance_pytest_worker.py", "delivery_assurance_tsf.py",
+    "delivery_assurance", "scripts",
     "examples/demo.py", "examples/lease_model.py", "examples/importer_demo.py", "examples/importer",
 ]
 
@@ -78,7 +76,7 @@ source_dirs = ["."]
 omit = ["tests/*", "examples/*", ".beads/*", "build/*", ".venv/*"]
 
 [tool.coverage.report]
-include = ["delivery_assurance*.py"]
+include = ["delivery_assurance/*"]
 fail_under = 94
 show_missing = true
 precision = 2

@@ -1,33 +1,20 @@
 """Select and verify independently rooted TSF graphs for an application."""
 
-import argparse
 import json
-import os
 import re
-import subprocess
 import tempfile
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from graphlib import CycleError, TopologicalSorter
 from pathlib import Path, PurePosixPath
-from typing import TypedDict, cast
+from typing import Protocol, TypedDict, cast
 
-from delivery_assurance import (
-    GATE,
-    INCOMPLETE,
+from delivery_assurance.core import INCOMPLETE, GateError, matches, publish_text, read_json
+from delivery_assurance.gate import GATE, Diagnostic, GateRequest, GraphScorer, verify_gate
+from delivery_assurance.policy import (
     SYSTEM_ASSUMPTION_PREFIX,
     EvaluationRequirement,
-    GateError,
-    GateParser,
-    matches,
-    nonblank,
-    positive_int,
-    publish_text,
-    read_json,
-    report,
     required_evaluations,
-    sha256_digest,
-    verify,
 )
 
 SYSTEM_ID = re.compile(r"[a-z][a-z0-9-]*")
@@ -136,49 +123,6 @@ def affected(  # noqa: C901
     return sorted(selected), "affected systems and their dependents"
 
 
-def git_output(workspace: Path, timeout: int, *command: str) -> bytes:
-    try:
-        # Git is resolved from the trusted runner PATH.
-        return subprocess.run(  # noqa: S603
-            ["git", "-C", str(workspace), *command],  # noqa: S607
-            capture_output=True,
-            stdin=subprocess.DEVNULL,
-            timeout=timeout,
-            check=True,
-        ).stdout
-    except (OSError, subprocess.SubprocessError) as exc:
-        detail = (
-            os.fsdecode(exc.stderr).strip()
-            if isinstance(exc, subprocess.CalledProcessError)
-            else ""
-        )
-        raise GateError(
-            f"could not run git {command[0]} in {str(workspace)!r}"
-            + (f" ({detail})" if detail else "")
-        ) from None
-
-
-def changed_paths(repo: Path, base: str, candidate: str, timeout: int) -> list[str]:
-    if not matches(COMMIT, base) or not matches(COMMIT, candidate):
-        raise GateError("affected mode requires full Git commit IDs for --base and --candidate")
-    paths = git_output(
-        repo,
-        timeout,
-        "diff",
-        "--name-only",
-        "-z",
-        "--no-renames",
-        "--no-relative",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--ignore-submodules=none",
-        f"{base}^{{commit}}",
-        f"{candidate}^{{commit}}",
-        "--",
-    )
-    return [os.fsdecode(path) for path in paths.split(b"\0") if path]
-
-
 @dataclass
 class VerificationPlan:
     policies: dict[str, dict[str, EvaluationRequirement]] = field(default_factory=dict)
@@ -231,58 +175,84 @@ def verification_plan(systems: dict[str, System], selected: list[str]) -> Verifi
     return plan
 
 
-def main(argv: list[str] | None = None) -> int:
-    parser = GateParser(prog="delivery-assurance systems", description=__doc__, allow_abbrev=False)
-    parser.add_argument(
-        "--plan", required=True, type=Path, help="trusted application system plan JSON"
-    )
-    mode = parser.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--all", action="store_true", help="verify every system")
-    mode.add_argument(
-        "--system", action="append", help="verify an explicit system, repeat to select several"
-    )
-    mode.add_argument("--base", help="verify systems affected since this full Git commit ID")
-    parser.add_argument("--repo", type=Path, help="Git source repository for affected mode")
-    parser.add_argument(
-        "--candidate", required=True, type=nonblank, help="expected candidate identity"
-    )
-    parser.add_argument("--artifact-digest", type=sha256_digest, help="expected release artifact")
-    parser.add_argument("--runner-digest", type=sha256_digest, help="expected runner spec digest")
-    parser.add_argument(
-        "--environment", required=True, type=nonblank, help="expected verification environment"
-    )
-    parser.add_argument(
-        "--log-dir", required=True, type=Path, help="parent directory for run evidence"
-    )
-    parser.add_argument("--trudag", default="trudag", help="trusted trudag executable")
-    parser.add_argument("--timeout", default=300, type=positive_int, help="seconds per command")
-    args = parser.parse_args(argv)
+class SourceControl(Protocol):
+    def changed_paths(self, repo: Path, base: str, candidate: str, log_dir: Path) -> list[str]:
+        """Return every path changed between two commits, including both sides of a move."""
+        ...
+
+    def toplevel(self, workspace: Path, log_dir: Path) -> Path:
+        """Return the resolved root of the Git checkout that contains ``workspace``."""
+        ...
+
+
+@dataclass(frozen=True)
+class SystemsRequest:
+    plan: Path
+    candidate: str
+    environment: str
+    log_dir: Path
+    systems: tuple[str, ...] = ()
+    """Explicit systems; empty with ``base`` unset means every system."""
+    base: str | None = None
+    repo: Path | None = None
+    artifact_digest: str | None = None
+    runner_digest: str | None = None
+
+
+@dataclass(frozen=True)
+class SystemsResult:
+    diagnostics: list[Diagnostic]
+    run_dir: Path | None = None
+    selected: tuple[str, ...] = ()
+    reason: str = ""
+    changed_paths: tuple[str, ...] = ()
+
+    @property
+    def status(self) -> int:
+        return min((item.status for item in self.diagnostics), default=0)
+
+
+def select_systems(
+    request: SystemsRequest,
+    systems: dict[str, System],
+    global_paths: list[str],
+    source: SourceControl,
+    run_dir: Path,
+) -> tuple[list[str], str, list[str]]:
+    if (request.base is None) != (request.repo is None):
+        raise GateError("--base and --repo must be supplied together for affected mode")
+    if request.base is not None and request.repo is not None:
+        if not matches(COMMIT, request.base) or not matches(COMMIT, request.candidate):
+            raise GateError("affected mode requires full Git commit IDs for --base and --candidate")
+        changes = source.changed_paths(request.repo, request.base, request.candidate, run_dir)
+        selected, reason = affected(systems, global_paths, changes)
+        return selected, reason, changes
+    if request.systems:
+        unknown = set(request.systems) - systems.keys()
+        if unknown:
+            raise GateError(f"unknown systems {sorted(unknown)}")
+        return sorted(set(request.systems)), "explicit systems", []
+    return sorted(systems), "all systems", []
+
+
+def verify_systems(
+    request: SystemsRequest, source: SourceControl, scorer: GraphScorer
+) -> SystemsResult:
+    """Select systems, record the selection, and run the gate for each selected graph."""
     try:
-        systems, global_paths = load_plan(args.plan)
-        if (args.base is None) != (args.repo is None):
-            raise GateError("--base and --repo must be supplied together for affected mode")
-        changes = []
-        if args.base is not None:
-            changes = changed_paths(args.repo, args.base, args.candidate, args.timeout)
-            selected, reason = affected(systems, global_paths, changes)
-        elif args.system:
-            unknown = set(args.system) - systems.keys()
-            if unknown:
-                raise GateError(f"unknown systems {sorted(unknown)}")
-            selected, reason = sorted(set(args.system)), "explicit systems"
-        else:
-            selected, reason = sorted(systems), "all systems"
+        systems, global_paths = load_plan(request.plan)
+        request.log_dir.mkdir(parents=True, exist_ok=True)
+        run_dir = Path(tempfile.mkdtemp(prefix="systems-", dir=request.log_dir))
+        selected, reason, changes = select_systems(request, systems, global_paths, source, run_dir)
         plan = verification_plan(systems, selected)
         selected = sorted(plan.selected)
-        args.log_dir.mkdir(parents=True, exist_ok=True)
-        run_dir = Path(tempfile.mkdtemp(prefix="systems-", dir=args.log_dir))
         publish_text(
             run_dir / "selection.json",
             json.dumps(
                 {
-                    "candidate": args.candidate,
-                    "base": args.base,
-                    "environment": args.environment,
+                    "candidate": request.candidate,
+                    "base": request.base,
+                    "environment": request.environment,
                     "reason": reason,
                     "changed_paths": changes,
                     "systems": selected,
@@ -292,49 +262,39 @@ def main(argv: list[str] | None = None) -> int:
             + "\n",
         )
     except (GateError, OSError, RuntimeError, ValueError) as exc:
-        report(GATE, INCOMPLETE, str(exc))
-        return INCOMPLETE
+        return SystemsResult([Diagnostic(GATE, INCOMPLETE, str(exc))])
 
-    return verify_systems(args, systems, plan, run_dir)
-
-
-def verify_systems(
-    args: argparse.Namespace, systems: dict[str, System], plan: VerificationPlan, run_dir: Path
-) -> int:
-    failures = set()
-    for ident, messages in sorted(plan.findings.items()):
-        for message in messages:
-            report(f"{ident}/{GATE}", INCOMPLETE, message)
-            failures.add(INCOMPLETE)
-    for ident in sorted(plan.selected):
+    diagnostics = [
+        Diagnostic(f"{ident}/{GATE}", INCOMPLETE, message)
+        for ident, messages in sorted(plan.findings.items())
+        for message in messages
+    ]
+    for ident in selected:
         if not plan.policies[ident]:
             continue
         system = systems[ident]
         workspace = system["workspace"]
+        system_logs = run_dir / ident
         try:
-            root = git_output(workspace, args.timeout, "rev-parse", "--show-toplevel")
-            if Path(os.fsdecode(root.rstrip(b"\n"))).resolve() != workspace:
+            system_logs.mkdir(parents=True, exist_ok=True)
+            if source.toplevel(workspace, system_logs) != workspace:
                 raise GateError("system must use an independent TSF Git root")
         except (GateError, OSError, RuntimeError, ValueError) as exc:
-            report(f"{ident}/{GATE}", INCOMPLETE, str(exc))
-            failures.add(INCOMPLETE)
+            diagnostics.append(Diagnostic(f"{ident}/{GATE}", INCOMPLETE, str(exc)))
             continue
-        status = verify(
-            argparse.Namespace(
+        result = verify_gate(
+            GateRequest(
                 workspace=workspace,
                 policy=system["policy"],
                 decision=system["decision"],
-                candidate=args.candidate,
-                artifact_digest=args.artifact_digest,
-                runner_digest=args.runner_digest,
-                environment=args.environment,
-                log_dir=run_dir / ident,
-                trudag=args.trudag,
-                timeout=args.timeout,
+                candidate=request.candidate,
+                environment=request.environment,
+                log_dir=system_logs,
+                artifact_digest=request.artifact_digest,
+                runner_digest=request.runner_digest,
             ),
-            system=ident,
-            required=plan.policies[ident],
+            scorer,
+            plan.policies[ident],
         )
-        if status:
-            failures.add(status)
-    return min(failures, default=0)
+        diagnostics.extend(item.scoped(ident) for item in result.diagnostics)
+    return SystemsResult(diagnostics, run_dir, tuple(selected), reason, tuple(changes))

@@ -1,0 +1,49 @@
+"""Produce candidate-bound pytest evidence from a protected test harness."""
+
+import argparse
+import sys
+from pathlib import Path
+
+from delivery_assurance.adapters.process import Deadline
+from delivery_assurance.adapters.pytest_runner import PytestWorkerRunner
+from delivery_assurance.cli import add_limits, nonblank
+from delivery_assurance.core import GateError
+from delivery_assurance.criteria import ConfigurationError, TestSelection, criteria_config
+from delivery_assurance.pytest_evidence import EvidenceRun, Runner, produce
+
+
+def main(argv: list[str]) -> int:
+    parser = argparse.ArgumentParser(
+        prog="delivery-assurance pytest-evidence", description=__doc__, allow_abbrev=False
+    )
+    parser.add_argument("--root", type=Path, required=True, help="protected test harness checkout")
+    parser.add_argument("--runner", type=Path, required=True, help="protected runner specification")
+    parser.add_argument("--artifact", type=Path, required=True, help="release artifact file")
+    parser.add_argument("--candidate", type=nonblank, required=True)
+    parser.add_argument("--environment", type=nonblank, required=True)
+    parser.add_argument("--criterion", required=True)
+    parser.add_argument("--test", required=True, help="exact pytest node ID")
+    parser.add_argument("--config", type=Path, help="criteria discovery JSON used at generation")
+    parser.add_argument("--output", type=Path, required=True, help="protected evidence directory")
+    parser.add_argument("--provenance", type=Path, help="protected source-to-artifact receipt")
+    add_limits(parser, "pytest run")
+    args = parser.parse_args(argv)
+    try:
+        runner = Runner.load(args.runner)
+        run = EvidenceRun(
+            args.root.resolve(),
+            TestSelection(args.criterion, args.test),
+            args.artifact.resolve(),
+            args.candidate,
+            args.environment,
+            args.output.resolve(),
+            args.timeout,
+            args.provenance,
+            criteria_config(args.root, args.config),
+        )
+        directory = produce(run, runner, PytestWorkerRunner(Deadline(args.deadline)))
+    except (GateError, ConfigurationError, OSError) as error:
+        print(f"delivery-assurance pytest-evidence: {error}", file=sys.stderr)
+        return 2
+    print(directory)  # Callers use the fresh run directory.
+    return 0
