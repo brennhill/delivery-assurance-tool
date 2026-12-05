@@ -14,6 +14,93 @@ Delivery Assurance lets you require evidence that your software meets specific g
 
 Once both tool commands succeed and their output can be read, a verified contradiction takes precedence over incomplete evaluations. The gate reports both. A strict lint failure or unusable tool output blocks scoring or interpretation and returns 2. CI should block on either nonzero status.
 
+## Start here
+
+You do not need every feature on day one. Adopt the tool in steps. Each step stands on its own and makes the next one cheaper.
+
+| Step | You get | Commands | Time |
+| --- | --- | --- | --- |
+| 1. See it work | A passing and a failing gate on a synthetic graph | `examples/demo.py` | 5 minutes |
+| 2. Name your guarantees | Every success criterion has a stable ID and a linked test | `criteria` | 1 hour |
+| 3. Gate one guarantee | CI blocks a merge when that test's evidence is missing, stale, or failing | `criteria --from-test`, `pytest-evidence`, gate | half a day |
+| 4. Keep evidence honest | Fingerprints follow their inputs, and loosening the policy needs a recorded approval | `fingerprints`, `policy-diff` | 1 hour |
+| 5. Prove the checks can fail | Each required test must catch declared faults | `pytest-evidence sensitivity`, `--sensitivity-receipts` | per guarantee |
+| 6. Scale out | Per-system graphs, affected-only runs, coverage gaps, signed evidence | `systems`, `require_coverage`, `signing` | as needed |
+
+### Walkthrough: your first gated guarantee
+
+This walkthrough follows one guarantee from a requirement to a blocking CI job. It uses a CSV importer that must leave the database unchanged when it rejects a row. The [importer example](examples/importer) contains a complete version you can run.
+
+1. **Install** the tool and `trudag` as described in [Install](#install). Run `python3 examples/demo.py "$(mktemp -d)/pass"` from a source checkout and confirm that it exits 0 with no output.
+
+2. **Write the guarantee as a success criterion** in a requirement document, for example `docs/goals/importer.md`:
+
+   ```markdown
+   ## Success criteria
+
+   - **[importer.SC1]** A rejected row leaves the database unchanged.
+   ```
+
+3. **Link a test that proves it**, then scan. The scan exits 1 until every active criterion has a test.
+
+   ```python
+   @pytest.mark.criterion("importer.SC1")
+   def test_rollback(): ...
+   ```
+
+   ```sh
+   delivery-assurance criteria --root . --write-lock   # records criterion digests in criteria.lock.json
+   delivery-assurance criteria --root .                # run in CI and in a commit hook
+   ```
+
+4. **Register the evaluation** in an initialized TruDAG workspace. The command prints a policy entry. Review it and add it to your protected `policy.json` under the `merge` decision.
+
+   ```sh
+   delivery-assurance criteria --root . --emit-tsf "$WORKSPACE" \
+     --from-test importer.SC1 tests/test_importer.py::test_rollback --decision merge
+   ```
+
+5. **Approve the test harness** once, in the protected verification environment. `init` prints the runner digest, which the gate checks.
+
+   ```sh
+   delivery-assurance pytest-evidence init --root . --output assurance/runner.json \
+     --config pytest.ini --harness tests
+   ```
+
+6. **Produce evidence and gate it.** This is the CI job. Evidence binds to the exact artifact, environment, runner, and test.
+
+   ```sh
+   export DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$(delivery-assurance pytest-evidence \
+     --root . --runner assurance/runner.json --artifact "$ARTIFACT" \
+     --candidate "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" \
+     --criterion importer.SC1 --test tests/test_importer.py::test_rollback \
+     --output "$EVIDENCE")" || exit $?
+   delivery-assurance --workspace "$WORKSPACE" --policy assurance/policy.json --decision merge \
+     --candidate "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" \
+     --runner-digest "$RUNNER_DIGEST" --log-dir "$LOGS"
+   ```
+
+7. **Watch it block.** Break the rollback and rerun: the gate exits 1 and names `CRITEVAL-IMPORTER_SC1`. Skip the test or edit it without refreshing the policy, and the gate exits 2. Open `$LOGS/run-*/summary.md` to see what the decision rested on.
+
+8. **Lock it in.** Add `fingerprints --inputs` and `policy-diff --base` to CI so a test edit cannot reuse old evidence, and so removing the guarantee needs a recorded approval. Then declare a fault the test must catch. See [Prove that a required check can fail](#prove-that-a-required-check-can-fail).
+
+Coding assistants can guide this flow interactively. See [Onboard with agent skills](#onboard-with-agent-skills).
+
+### Commands at a glance
+
+| Command | Purpose | Exit 1 means | Exit 2 means |
+| --- | --- | --- | --- |
+| `delivery-assurance` | Gate one decision on one TSF graph | a required guarantee was contradicted | evidence is missing, stale, skipped, unsigned, or the input is unusable |
+| `delivery-assurance systems` | Gate selected, affected, or all systems | as above, in any selected system | as above, plus uncovered changes when the plan requires coverage |
+| `delivery-assurance criteria` | Check that criteria have IDs, tests, and passing results | findings | invalid configuration |
+| `delivery-assurance pytest-evidence` | Run one approved test and write candidate-bound evidence | — | the evidence could not be produced |
+| `delivery-assurance pytest-evidence init` | Write and digest the approved runner specification | — | probe or write failed |
+| `delivery-assurance pytest-evidence sensitivity` | Run a required test under each declared fault | — | receipts could not be produced |
+| `delivery-assurance fingerprints` | Check or refresh policy digests from declared inputs | a digest is stale | invalid manifest |
+| `delivery-assurance policy-diff` | Require approval for weakening policy changes | an unapproved weakening | unusable input |
+
+Every command accepts `--help`.
+
 ## Install
 
 The wrapper supports Python 3.11+ and has no runtime Python dependencies. Install it from the versioned Git release. Install the `trudag` CLI separately. The integration test uses Eclipse TSF tag `v2026.01.28-01` (`trustable` version `2026.1.28.post1`), tested with Python 3.12.
@@ -398,7 +485,47 @@ Run the gate as a required job or promotion step under a trusted workflow or dep
 
 Supply the policy, TSF checkout and its validator code, the expected immutable candidate identity, and the expected environment from a protected source outside candidate-controlled execution. The TSF checkout may be a separate repository from the candidate. Use the CI controller's resolved checkout identity or an immutable artifact digest for the candidate and an authoritative environment identifier for the execution context.
 
-Treat candidate-produced reports as inputs to verification. A trusted validator must verify their provenance, identity and result against a trusted producer or independently reproduce the check before it emits a completed result. Keep the trusted workspace, executable, environment, and run directory unwritable by candidate jobs and processes. The wrapper compares scope fields and outcomes, and does not authenticate an issuer, verify signatures, or isolate executed code. A plain receipt or CI exit code alone cannot establish evidence provenance.
+Treat candidate-produced reports as inputs to verification. A trusted validator must verify their provenance, identity and result against a trusted producer or independently reproduce the check before it emits a completed result. Keep the trusted workspace, executable, environment, and run directory unwritable by candidate jobs and processes. The wrapper compares scope fields and outcomes. It authenticates the producer only when the policy requires [signed evidence](#require-signed-evidence), and it never isolates executed code. A plain receipt or CI exit code alone cannot establish evidence provenance.
+
+### A complete CI pipeline
+
+The jobs below show one arrangement for a merge decision. Run them in a protected workflow, and keep the policy, runner, workspace, and evidence directory out of reach of candidate jobs.
+
+```sh
+set -eu
+# 1. Static checks: cheap, run first.
+delivery-assurance criteria --root . --test-results reports/junit.xml
+delivery-assurance fingerprints --policy assurance/policy.json --inputs assurance/policy.inputs.json
+delivery-assurance policy-diff --policy assurance/policy.json --repo . --base "$BASE"
+
+# 2. Evidence: one producer run per gated test, after the build.
+export DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$(delivery-assurance pytest-evidence ... --output "$EVIDENCE")"
+
+# 3. Decision: block on any nonzero exit, and keep the logs either way.
+delivery-assurance systems --plan assurance/system-plan.json --repo . --base "$BASE" \
+  --candidate "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" \
+  --runner-digest "$RUNNER_DIGEST" --sensitivity-receipts "$RECEIPTS" --log-dir "$LOGS"
+```
+
+Upload `$LOGS` as a build artifact even when a step fails. Link its `summary.md` from the review so approvers can see the evidence behind the decision.
+
+## Troubleshooting
+
+| Message | Cause | Fix |
+| --- | --- | --- |
+| `missing validator result` | The validator raised, timed out, or did not append to `DELIVERY_ASSURANCE_RESULTS_FILE` | Read `score.log` in the run directory. A validator must append one JSON line for each completed evaluation. |
+| `missing trudag score` | The evaluation is not in the graph, or the graph scored another item | Check that the evaluation ID in the policy exists in the TSF workspace. |
+| `stale or mismatched evidence scope (fingerprint)` | The check or its inputs changed after the evidence was produced | Run `fingerprints --write`, get the policy change reviewed, then produce fresh evidence. |
+| `stale or mismatched evidence scope (candidate)` | The evidence describes another build | Produce evidence for the artifact you are about to ship. |
+| `stale or mismatched evidence scope (runner_digest)` | The evidence came from another runner specification | Pass the digest that `pytest-evidence init` printed, or produce evidence with the approved runner. |
+| `declare required evaluation IDs for decision 'merge'` | The policy has no entries for that decision | Add the entry printed by `criteria --from-test`, or check `--decision`. |
+| `pytest harness differs from the approved digest` | A test, fixture, or helper changed after approval | Review the change, then rerun `pytest-evidence init` and update the runner digest. |
+| `sensitivity: fault F was undetected` | The test passed with the fault in place | Strengthen the test until it fails under the fault, then produce new receipts. |
+| `sensitivity: fault F receipt is stale` | The evaluation or the fault changed since the receipt was written | Rerun `pytest-evidence sensitivity`. |
+| `signature: evidence record ... is unsigned` | The policy requires signing and no `<record>.sigstore.json` exists | Sign the record in CI with `sigstore sign` or `sigstore attest`. |
+| `weakening ... - needs approval` | `policy-diff` found a change that loosens the policy | Add the printed approval entry with a review record, or revert the change. |
+
+Each run directory under `--log-dir` holds the full tool output for diagnosis. Start with `summary.md`, then the command logs it points to.
 
 ## Test
 
