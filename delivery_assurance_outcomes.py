@@ -257,8 +257,136 @@ def proof_link(proof, assertion, clause, proofs, decision, mode):
     return definition
 
 
+ASYNC_ROLES = ('admission', 'queue', 'dispatch', 'provider', 'publication', 'read')
+
+
+def async_boundaries(roles, contract):
+    roles = mapping(roles, ASYNC_ROLES)
+    boundaries = {}
+    for role, value in roles.items():
+        if isinstance(value, dict):
+            mapping(value, ('not_applicable',))
+            prose(value['not_applicable'])
+            require(role not in ('admission', 'dispatch'), f'{role}: required async boundary')
+        else:
+            require(ident(value) in contract['boundaries'], f'{role}: unknown async boundary')
+            boundaries[role] = value
+    return boundaries
+
+
+def validate_lifecycle(lifecycle, boundaries):
+    lifecycle = mapping(lifecycle, ('initial', 'states', 'transitions'))
+    states = named(lifecycle['states'])
+    for description in states.values():
+        prose(description)
+    require(ident(lifecycle['initial']) in states, 'unknown initial state')
+    require(isinstance(lifecycle['transitions'], list) and lifecycle['transitions'], 'missing async transitions')
+    transitions = set()
+    successors = {state: set() for state in states}
+    for transition in lifecycle['transitions']:
+        mapping(transition, ('from', 'to', 'role', 'condition'))
+        source, target, role = (ident(transition[key]) for key in ('from', 'to', 'role'))
+        require(source in states and target in states and role in boundaries, 'unknown transition state or role')
+        prose(transition['condition'])
+        require((source, target, role) not in transitions, 'duplicate async transition')
+        transitions.add((source, target, role))
+        successors[source].add(target)
+    reached = {lifecycle['initial']}
+    pending = [lifecycle['initial']]
+    while pending:
+        targets = successors[pending.pop()] - reached
+        reached.update(targets)
+        pending.extend(targets)
+    require(reached == states.keys(), 'unreachable async lifecycle state')
+
+
+def validate_witness(witness):
+    witness = mapping(witness, ('type', 'identity', 'metadata'))
+    prose(witness['type'])
+    identity = named(witness['identity'])
+    require(isinstance(witness['metadata'], dict), 'invalid witness metadata')
+    require(not identity.keys() & witness['metadata'].keys(), 'witness identity overlaps metadata')
+    for field, definition in (*identity.items(), *witness['metadata'].items()):
+        ident(field)
+        mapping(definition, ('type', 'meaning'))
+        prose(definition['type']); prose(definition['meaning'])
+
+
+def validate_actual_use(raw, boundaries):
+    actual_use = mapping(raw['actual_use'], ('roles', 'condition'))
+    uses = identifiers(actual_use['roles'])
+    require(set(uses) <= boundaries.keys() and 'dispatch' in uses, 'missing actual-use dispatch validation')
+    require('provider' not in boundaries or 'provider' in uses, 'missing actual-use provider validation')
+    prose(actual_use['condition'])
+    publication = raw['publication']
+    if 'publication' in boundaries:
+        mapping(publication, ('condition', 'transaction'))
+        prose(publication['condition']); prose(publication['transaction'])
+        require('publication' in uses, 'missing actual-use publication validation')
+    else:
+        mapping(publication, ('not_applicable',))
+        prose(publication['not_applicable'])
+    prose(raw['resolver'])
+
+
+def validate_interleavings(raw, boundaries, clauses, proofs):
+    claimed_selectors = {}
+
+    def race_clause(clause_id, roles, kinds):
+        require(ident(clause_id) in clauses, 'unknown race/replay clause')
+        clause = clauses[clause_id]
+        require(clause['kind'] in kinds, 'race/replay clause must assert an invariant or recovery')
+        for rows in (*clause['proofs'].values(), clause['negative']):
+            for binding_row in rows:
+                proof = proofs[binding_row['proof']]
+                require({boundaries[role] for role in roles} <= set(proof['observes']),
+                        f'{clause_id}: proof misses actual interleaving boundary')
+                require('native-test-result-v1' in proof.get('requires', ()),
+                        f'{clause_id}: race/replay proof lacks verified native test capability')
+                selector = (proof['decision'], proof['adapter'], proof['selector'])
+                require(claimed_selectors.setdefault(selector, clause_id) == clause_id,
+                        'interleavings and replay require independent native selectors')
+        return clause
+
+    require(isinstance(raw['interleavings'], list) and raw['interleavings'], 'missing deterministic interleavings')
+    covered_roles, race_ids, race_clauses = set(), set(), set()
+    for race in raw['interleavings']:
+        mapping(race, ('id', 'pause', 'mutate', 'resume', 'persistence', 'clause'))
+        key = ident(race['id'])
+        require(key not in race_ids, 'duplicate interleaving')
+        race_ids.add(key)
+        pause, resume = ident(race['pause']), ident(race['resume'])
+        require(pause in boundaries and resume in boundaries and pause != resume, 'invalid interleaving endpoints')
+        prose(race['mutate']); prose(race['persistence'])
+        clause_id = race['clause']
+        require(ident(clause_id) not in race_clauses, 'interleavings must bind independent assertion clauses')
+        race_clauses.add(clause_id)
+        race_clause(clause_id, (pause, resume), {'invariant', 'identity', 'preservation'})
+        covered_roles.update((pause, resume))
+    require(set(boundaries) <= covered_roles, 'missing deterministic interleaving coverage for async roles')
+    recovery = mapping(raw['recovery'], ('idempotency', 'replay_clause'))
+    prose(recovery['idempotency'])
+    race_clause(recovery['replay_clause'], ('dispatch',), {'recovery'})
+
+
+def concurrency_definition(raw, contract, clauses, proofs):
+    """Validate protected lifecycle, witness and native race/replay proof bindings.
+
+    The declaration is not runtime evidence. The existing native receipt verifier
+    must observe the approved assertion and its deliberately failing control.
+    """
+    mapping(raw, ('lifecycle', 'witness', 'roles', 'actual_use', 'publication',
+                  'resolver', 'interleavings', 'recovery'))
+    boundaries = async_boundaries(raw['roles'], contract)
+    validate_lifecycle(raw['lifecycle'], boundaries)
+    validate_witness(raw['witness'])
+    validate_actual_use(raw, boundaries)
+    validate_interleavings(raw, boundaries, clauses, proofs)
+    return raw
+
+
 def contract_definition(raw, operation, owner, phases, proofs, report, profile):
-    versioned(raw, ('operation', 'owner', 'entrypoint', 'significance', 'boundaries', 'effects', 'scenarios', 'clauses'), ('dispositions',))
+    versioned(raw, ('operation', 'owner', 'entrypoint', 'significance', 'boundaries', 'effects', 'scenarios', 'clauses'), ('dispositions', 'concurrency'))
     require(raw['operation'] == operation and raw['owner'] == owner, f'{operation}: catalog identity mismatch')
     prose(raw['entrypoint']); identifiers(raw['significance'])
     for field in ('boundaries', 'effects'):
@@ -314,6 +442,10 @@ def contract_definition(raw, operation, owner, phases, proofs, report, profile):
     require(any(c['kind'] == 'outcome' for c in clauses.values()), f'{operation}: no business outcome')
     require(all((s, e) in covered for s, sc in scenarios.items() for e in sc['effects']), f'{operation}: uncovered scenario/effect')
     result = dict(raw)
+    require('asynchronous' not in raw['significance'] or 'concurrency' in raw,
+            f'{operation}: significant asynchronous operation lacks concurrency invariants')
+    if 'concurrency' in raw:
+        result['concurrency'] = concurrency_definition(raw['concurrency'], raw, clauses, proofs)
     if 'dispositions' in raw:
         result['dispositions'] = validate_obligations(raw, profile, proofs)
     else:
@@ -404,11 +536,18 @@ def admit(admission, inventory, approved_lock, findings):
     additional capabilities require a future protected profile implementation.
     """
     require(admission.full_inventory, 'full approved inventory required for admission')
-    versioned(inventory, ('operations',))
+    versioned(inventory, ('operations',), ('asynchronous_operations',))
     operations = named(inventory['operations'])
     require(set(operations) == set(admission.operations), 'inventory and active contracts differ')
     for name, owner in operations.items():
         require(owner == admission.operations[name]['owner'], f'{name}: inventory owner mismatch')
+    declared = inventory.get('asynchronous_operations', [])
+    require(isinstance(declared, list), 'invalid protected async inventory')
+    asynchronous = {name for name, contract in admission.operations.items()
+                    if 'asynchronous' in contract['significance'] or 'concurrency' in contract}
+    approved_async = {ident(name) for name in declared}
+    require(len(approved_async) == len(declared) and approved_async == asynchronous,
+            'protected asynchronous inventory and contracts differ')
     require(not admission.missing_selectors, 'unresolved native definitions')
     require(approved_lock == contract_lock(admission), 'definitions differ from approved lock')
     versioned(findings, ('open',))
