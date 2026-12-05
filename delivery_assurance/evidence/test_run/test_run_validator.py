@@ -5,6 +5,13 @@ import os
 import pathlib
 
 from delivery_assurance.evidence.test_run import test_run_service as evidence
+from delivery_assurance.evidence.test_run.test_run_domain import (
+    OUTCOMES,
+    RunOutcome,
+    combine_runs,
+    run_directory_name,
+)
+from delivery_assurance.gating.policy.policy_domain import valid_run_count
 from delivery_assurance.platform import documents as core
 from delivery_assurance.platform.digests import file_digest
 from delivery_assurance.platform.documents import yaml
@@ -33,12 +40,10 @@ def pytest_evidence(configuration: dict[str, yaml]) -> tuple[float, list[Excepti
         test = verification.get("test") if isinstance(verification, dict) else None
         if not isinstance(test, str) or expected != [test]:
             raise core.GateError("pytest evidence has the wrong test identity")
-        if receipt.get("log_digest") != file_digest(directory / "pytest.log"):
-            raise core.GateError("protected pytest log digest does not match the evidence")
         outcome = receipt.get("outcome")
-        if outcome not in ("pass", "fail", "skipped", "incomplete"):
+        if outcome not in OUTCOMES:
             raise core.GateError("invalid protected pytest outcome")
-        verify_observation(directory, test, outcome, receipt.get("observation_digest"))
+        verify_runs(directory, test, receipt)
         receipt["evidence"] = str(receipt_path)
         results = os.environ.get(core.RESULTS_FILE)
         if results:
@@ -54,6 +59,39 @@ def verify_bindings(runner: object, artifact: object) -> None:
         raise core.GateError("pytest evidence has no valid runner digest")
     if not core.matches(core.FINGERPRINT, artifact):
         raise core.GateError("pytest evidence has no valid artifact digest")
+
+
+RUN_FIELDS = frozenset({"outcome", "detail", "log_digest", "observation_digest"})
+
+
+def _run_outcome(directory: pathlib.Path, test: str, entry: object) -> RunOutcome:
+    """Check one recorded run against its own log and observation and return its outcome."""
+    if (
+        not isinstance(entry, dict)
+        or entry.keys() != RUN_FIELDS
+        or entry["outcome"] not in OUTCOMES
+        or not isinstance(entry["detail"], str | None)
+    ):
+        raise core.GateError("pytest evidence has missing or inconsistent run data")
+    if entry["log_digest"] != file_digest(directory / "pytest.log"):
+        raise core.GateError("protected pytest log digest does not match the evidence")
+    verify_observation(directory, test, entry["outcome"], entry["observation_digest"])
+    return RunOutcome(entry["outcome"], entry["detail"])
+
+
+def verify_runs(directory: pathlib.Path, test: str, receipt: dict[str, object]) -> None:
+    """Check every recorded run, then require the record's outcome to be their combination."""
+    runs = receipt.get("runs")
+    count = receipt.get("run_count")
+    if not isinstance(runs, list) or not valid_run_count(count) or len(runs) != count:
+        raise core.GateError("pytest evidence has missing or inconsistent run data")
+    observed = [
+        _run_outcome(directory / run_directory_name(number, len(runs)), test, entry)
+        for number, entry in enumerate(runs, 1)
+    ]
+    combined = combine_runs(observed)
+    if (combined.outcome, combined.detail) != (receipt.get("outcome"), receipt.get("detail")):
+        raise core.GateError("pytest evidence outcome disagrees with its recorded runs")
 
 
 def verify_observation(

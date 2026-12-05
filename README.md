@@ -144,6 +144,7 @@ Coding assistants can guide this flow interactively. See [Onboard with agent ski
 | `delivery-assurance systems` | Gate selected, affected, or all systems | as above, in any selected system | as above, plus uncovered changes when the plan requires coverage |
 | `delivery-assurance criteria` | Check that criteria have IDs, tests, and passing results | findings | invalid configuration |
 | `delivery-assurance pytest-evidence` | Run one approved test and write candidate-bound evidence | — | the evidence could not be produced |
+| `delivery-assurance pytest-evidence --all` | Write evidence for every pytest evaluation a decision requires | — | an evaluation could not be mapped or produced, or the decision requires none |
 | `delivery-assurance pytest-evidence init` | Write and digest the approved runner specification | — | probe or write failed |
 | `delivery-assurance pytest-evidence sensitivity` | Run a required test under each declared fault and, with `--generate`, each generated mutant | a fault went undetected or mutants survived below the kill ratio | receipts could not be produced or a run was incomplete |
 | `delivery-assurance evidence run` | Run one test command of any stack and write candidate-bound evidence | — | the evidence could not be produced |
@@ -401,9 +402,9 @@ The command exits 0 when the bundle is a valid signature from that identity over
 
 Removing a required evaluation makes the gate easier to pass, and so does loosening its scope. `policy-diff` classifies every change against a baseline:
 
-- **Strengthening:** adding a decision, an evaluation, a bound, a proof obligation, or a fault, or raising sensitivity.
+- **Strengthening:** adding a decision, an evaluation, a bound, a proof obligation, or a fault, or raising sensitivity or an evaluation's `runs`.
 - **Refresh:** only digests changed.
-- **Weakening:** any other change, including a shape the tool does not recognize. Examples: removing a decision or evaluation, narrowing a bound, dropping an obligation, accepting an assumption, changing a test, verifier, property, or subject reference, or lowering sensitivity.
+- **Weakening:** any other change, including a shape the tool does not recognize. Examples: removing a decision or evaluation, narrowing a bound, dropping an obligation, accepting an assumption, changing a test, verifier, property, or subject reference, or lowering sensitivity or an evaluation's `runs`.
 
 Each weakening change needs an approval in the policy's top-level `approvals` list. An approval quotes the exact change string the tool prints, so it cannot cover any other change. Its record is a URL or a file relative to the policy, as with criteria decisions. The gate ignores `approvals`.
 
@@ -594,6 +595,44 @@ Pass the SHA-256 of the approved runner JSON to the gate with `--runner-digest`.
 
 For a source candidate, supply `--provenance` with a protected build receipt containing the immutable `source` identity and `artifact` SHA-256. The runner matches both fields to the expected candidate and observed artifact. When the candidate identifies source, pass the expected release SHA-256 to the gate with `--artifact-digest`. When you pass `--runner-digest` or `--artifact-digest`, every required result must state the pinned field with that value. A result that omits it is incomplete. The built-in pytest validator always states both. Keep the approved test harness, runner spec, build receipt, interpreter environment, and evidence directory under the protected workflow's control. Execute untrusted artifacts outside the protected harness's process and filesystem boundary. The trust boundary below describes how to arrange those inputs.
 
+### Produce evidence for a whole decision
+
+`--all` replaces `--criterion` and `--test`. It reads the trusted policy and runs every pytest evaluation that the decision requires, one producer run each, into the same `--output` parent:
+
+```sh
+delivery-assurance pytest-evidence --all --policy assurance/policy.json --decision merge \
+  --root "$WORKSPACE" --runner "$RUNNER_SPEC" --artifact "$ARTIFACT" \
+  --candidate "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" --output "$EVIDENCE" || exit $?
+export DELIVERY_ASSURANCE_PYTEST_EVIDENCE_DIR="$EVIDENCE"
+```
+
+Two kinds of entry are pytest evaluations:
+
+- A generated `CRITEVAL-<ID>` entry in a version 1 policy runs the criterion's linked test. A criterion linked to several tests runs the one whose generated fingerprint is the policy's, as `criteria --from-test` registered it.
+- A version 2 obligation with `"verification": {"kind": "test", "test": NODE}` runs `NODE`. Its record carries the obligation's ID and the fingerprint of the definition read from `--policy`. The test file must be an approved harness input. Its bytes are bound to the record through the runner's harness digest, so pass `--runner-digest` to the gate.
+
+Other evaluations are left to their own validators. The command prints each run directory on stdout. An entry that cannot be mapped to one test, or whose run cannot be produced, is reported on stderr as `ID incomplete - reason` after the remaining evaluations run. The command exits 0 only when every selected evaluation produced evidence. It exits 2 otherwise, and when the decision requires no pytest evaluation. A completed run whose test failed still counts as produced evidence. The gate reports that failure.
+
+### Repeat a test to expose flakiness
+
+A test that passes only sometimes should neither pass nor fail the gate. The optional top-level `runs` key requires consecutive runs of an evaluation:
+
+```json
+"runs": {"CRITEVAL-IMPORTER_SC1": 3}
+```
+
+Each count is an integer from 1 through 20. One run is the same as no entry. Every named evaluation must be required by some decision. The key sits outside `decisions`, so it never changes a fingerprint. `--all` takes each count from the policy. For a single test, pass `--runs N`.
+
+The record lists every run's outcome, log digest and observation digest. A single run keeps its log and observation in the run directory. Repeated runs use `run-1` through `run-N` subdirectories. The record's outcome combines the runs:
+
+| Runs | Outcome |
+| --- | --- |
+| every run passed | pass |
+| every run failed by assertion | fail, a verified contradiction |
+| any mix, or any skipped, errored or timed-out run | incomplete, for example `flaky: 2 of 3 runs passed` |
+
+The validator checks each run's log and observation. It recomputes the combined outcome and treats missing or inconsistent run data as incomplete. Its result carries `run_count`. The gate treats a result with fewer runs than the policy requires as stale evidence (exit 2). For `policy-diff`, lowering or removing an evaluation's runs is a weakening change, and raising them is strengthening.
+
 ### Run and validate a non-pytest evaluation
 
 For a stack without pytest, `evidence run` runs one test command as an argument list, without a shell, and writes the same kind of candidate-bound run directory as the pytest producer.
@@ -737,4 +776,4 @@ Ruff enables all stable rule families with exceptions documented in `pyproject.t
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
 
-Last checked at: 2026-12-05T22:33:34Z
+Last checked at: 2026-12-05T22:38:59Z

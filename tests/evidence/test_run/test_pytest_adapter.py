@@ -45,7 +45,9 @@ except PackageNotFoundError:
 
 
 @unittest.skipUnless(PYTEST_VERSION, "install the project's dev group")
-class PytestEvidenceTests(unittest.TestCase):
+class PytestHarnessCase(unittest.TestCase):
+    """An approved checkout with one criterion, a runner spec and an artifact."""
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
@@ -80,7 +82,7 @@ class PytestEvidenceTests(unittest.TestCase):
         self.specification["harness_digest"] = harness_digest(self.root, ("tests",))
         self.spec.write_text(json.dumps(self.specification))
 
-    def run_evaluation(self, candidate=None, *, provenance=None, timeout=10, approve=True):
+    def run_evaluation(self, candidate=None, *, provenance=None, timeout=10, approve=True, runs=1):
         if approve:
             self.approve_harness()
         run = EvidenceRun(
@@ -92,9 +94,12 @@ class PytestEvidenceTests(unittest.TestCase):
             self.output,
             timeout,
             provenance,
+            runs=runs,
         )
         return produce(run, Runner.load(self.spec), self.test_runner)
 
+
+class PytestEvidenceTests(PytestHarnessCase):
     def test_fixture_change_requires_new_runner_approval(self):
         self.test.write_text("import pytest\n" + MARKED + "    pass\n")
         fixture = self.test.parent / "conftest.py"
@@ -149,7 +154,9 @@ class PytestEvidenceTests(unittest.TestCase):
                 receipt = json.loads((directory / f"{IDENT}.json").read_text())
                 self.assertEqual(receipt["outcome"], expected)
                 self.assertEqual(receipt["artifact"], file_digest(self.artifact))
-                self.assertEqual(receipt["log_digest"], file_digest(directory / "pytest.log"))
+                self.assertEqual(
+                    receipt["runs"][0]["log_digest"], file_digest(directory / "pytest.log")
+                )
                 self.assertEqual(receipt["verification"], {"kind": "test", "test": NODE})
 
     def test_pytest_deselection_cannot_pass(self):

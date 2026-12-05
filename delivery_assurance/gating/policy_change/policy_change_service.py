@@ -263,6 +263,34 @@ def _diff_signing(diff: PolicyDiff, before: Any, after: Any) -> None:
         diff.add(ChangeKind.WEAKENING, "change signing identity")
 
 
+def _run_count(entries: dict[str, Any], ident: str) -> int | None:
+    """Return the effective run count: one without an entry, None for an unknown shape."""
+    if ident not in entries:
+        return 1
+    count = entries[ident]
+    return count if type(count) is int else None
+
+
+def _diff_runs(diff: PolicyDiff, before: Any, after: Any) -> None:
+    """Fewer required runs let a flaky test pass more easily; more runs are stricter."""
+    if before == after:
+        return
+    if not isinstance(before, dict | None) or not isinstance(after, dict | None):
+        diff.add(ChangeKind.WEAKENING, "change policy runs")
+        return
+    old, new = before or {}, after or {}
+    for ident in sorted(set(old) | set(new)):
+        prior, current = _run_count(old, ident), _run_count(new, ident)
+        if prior == current:
+            continue
+        if prior is None or current is None:
+            diff.add(ChangeKind.WEAKENING, f"change runs {ident}")
+        elif current < prior:
+            diff.add(ChangeKind.WEAKENING, f"lower runs {ident}")
+        else:
+            diff.add(ChangeKind.STRENGTHENING, f"raise runs {ident}")
+
+
 RUNNER_DIGESTS = frozenset(
     {"python_digest", "configuration_digest", "toolchain_digest", "harness_digest"}
 )
@@ -469,7 +497,7 @@ def _require_decision_maps(policy: dict[str, Any]) -> None:
 
 def _diff_other_keys(diff: PolicyDiff, before: dict[str, Any], after: dict[str, Any]) -> None:
     """Treat any change to a top-level key this module does not classify as weakening."""
-    handled = {"version", "decisions", "sensitivity", "signing", "approvers"} | IGNORED_KEYS
+    handled = {"version", "decisions", "sensitivity", "signing", "approvers", "runs"} | IGNORED_KEYS
     for key in sorted((set(before) | set(after)) - handled):
         if before and before.get(key) != after.get(key):
             diff.add(ChangeKind.WEAKENING, f"change policy {key}")
@@ -501,6 +529,7 @@ def diff_policies(
     _diff_sensitivity(diff, before.get("sensitivity"), after.get("sensitivity"))
     _diff_signing(diff, before.get("signing"), after.get("signing"))
     _diff_approvers(diff, before.get("approvers"), after.get("approvers"))
+    _diff_runs(diff, before.get("runs"), after.get("runs"))
     _diff_other_keys(diff, before, after)
     _diff_companions(diff, companions or {})
     baseline_signers, current_signers = approver_identities(before), approver_identities(after)

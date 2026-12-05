@@ -31,6 +31,7 @@ from delivery_assurance.gating.policy.policy_domain import (
     Sensitivity,
     SignerIdentity,
     has_system_assumptions,
+    load_runs,
     load_sensitivity,
     load_signing,
     required_evaluations,
@@ -59,6 +60,8 @@ from delivery_assurance.platform.release import tool_version
 
 GATE = "@gate"
 VALIDATOR_ORIGINS = {"Validator", "Validator with References"}
+RUN_COUNT = "run_count"
+"""Scope field pinned as a minimum when the policy requires repeated runs of an evaluation."""
 
 
 @dataclass(frozen=True)
@@ -168,8 +171,19 @@ def _cardinality_problems(
     return problems
 
 
+def _too_few_runs(result: dict[str, object], scope: dict[str, object]) -> bool:
+    """Return whether the scope requires more runs than the result states."""
+    if RUN_COUNT not in scope:
+        return False
+    observed, required = result.get(RUN_COUNT), scope[RUN_COUNT]
+    return type(observed) is not int or type(required) is not int or observed < required
+
+
 def _scope_mismatch(result: dict[str, object], scope: dict[str, object]) -> list[str]:
-    mismatch = [field for field, expected in scope.items() if result.get(field) != expected]
+    exact = {field: value for field, value in scope.items() if field != RUN_COUNT}
+    mismatch = [field for field, expected in exact.items() if result.get(field) != expected]
+    if _too_few_runs(result, scope):
+        mismatch.append(RUN_COUNT)
     if (
         "artifact" in result
         and "artifact" not in scope
@@ -242,7 +256,9 @@ def check_evaluation(
     return 0, "", None
 
 
-def evidence_scope(request: GateRequest, requirement: EvaluationRequirement) -> dict[str, object]:
+def evidence_scope(
+    request: GateRequest, requirement: EvaluationRequirement, runs: int = 1
+) -> dict[str, object]:
     scope: dict[str, object] = {
         "candidate": request.candidate,
         "fingerprint": requirement.fingerprint,
@@ -254,6 +270,8 @@ def evidence_scope(request: GateRequest, requirement: EvaluationRequirement) -> 
         scope["artifact"] = request.artifact_digest
     if request.runner_digest is not None:
         scope["runner_digest"] = request.runner_digest
+    if runs > 1:
+        scope[RUN_COUNT] = runs
     return scope
 
 
@@ -326,6 +344,7 @@ def verify_gate(
             required = required_evaluations(request.policy, request.decision)
             if has_system_assumptions(required):
                 raise GateError("cross-system assumptions require a systems decision")
+        runs = load_runs(request.policy)
         trust = TrustChecks(
             load_sensitivity(request.policy),
             load_signing(request.policy),
@@ -355,7 +374,7 @@ def verify_gate(
     records = []
     for ident, requirement in sorted(required.items()):
         status, message, evidence = check_evaluation(
-            scores[ident], results[ident], evidence_scope(request, requirement)
+            scores[ident], results[ident], evidence_scope(request, requirement, runs.get(ident, 1))
         )
         if status:
             if "missing validator result" in message and log is not None:

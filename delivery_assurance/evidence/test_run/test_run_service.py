@@ -3,10 +3,24 @@
 import hashlib
 import json
 import tempfile
-from dataclasses import dataclass
+from collections import defaultdict
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Protocol
 
+from delivery_assurance.evidence.test_run.test_run_domain import (
+    OUTCOMES,
+    RunOutcome,
+    combine_runs,
+    run_directory_name,
+)
+from delivery_assurance.gating.policy.policy_domain import (
+    MAX_RUNS,
+    EvaluationRequirement,
+    load_runs,
+    required_evaluations,
+    valid_run_count,
+)
 from delivery_assurance.platform.digests import file_digest, input_digest
 from delivery_assurance.platform.documents import (
     FINGERPRINT,
@@ -20,6 +34,8 @@ from delivery_assurance.platform.process import UNLIMITED, Deadline
 from delivery_assurance.traceability.criterion.criterion_service import (
     EVAL_PREFIX,
     Config,
+    ConfigurationError,
+    Report,
     TestSelection,
     criterion_fingerprint,
     item_name,
@@ -125,6 +141,10 @@ class EvidenceRun:
     criteria: Config | None = None
     extra_env: tuple[tuple[str, str], ...] = ()
     """Fixture environment settings, used to run a check under a declared fault."""
+    runs: int = 1
+    """Consecutive runs of the selected test; every run must agree for a pass or a fail."""
+    obligation_fingerprint: str | None = None
+    """Set for a version 2 obligation: ``selection.criterion`` then holds its evaluation ID."""
 
 
 def verify_harness(run: EvidenceRun, runner: Runner, test: Path, *, after: bool = False) -> None:
@@ -195,7 +215,7 @@ def observe_test(report: Path, test: str) -> PytestResult:
     if not isinstance(observed, dict) or observed.get("test") != test:
         raise GateError("pytest observation does not identify the selected test")
     outcome = observed.get("outcome")
-    if outcome not in ("pass", "fail", "skipped", "incomplete"):
+    if outcome not in OUTCOMES:
         raise GateError("pytest observation has an invalid outcome")
     detail = observed.get("detail")
     return PytestResult(str(outcome), detail if isinstance(detail, str) else None, digest)
@@ -207,33 +227,81 @@ class TestRunner(Protocol):
         ...
 
 
-def produce(run: EvidenceRun, runner: Runner, run_test: TestRunner) -> Path:
-    artifact = check_candidate(run)
+@dataclass(frozen=True)
+class _Evaluation:
+    ident: str
+    fingerprint: str
+    property_digest: str | None
+    test_file: Path
+
+
+def _resolve(run: EvidenceRun, report: Report | None) -> _Evaluation:
+    """Identify the evaluation, its fingerprint and the test file that the selection names."""
+    if run.obligation_fingerprint is not None:
+        path, separator, _ = run.selection.test.partition("::")
+        test_file = run.root / path
+        if not separator or not test_file.is_file():
+            raise GateError(
+                f"{run.selection.criterion} names no pytest test file: {run.selection.test!r}"
+            )
+        return _Evaluation(run.selection.criterion, run.obligation_fingerprint, None, test_file)
     config = run.criteria or Config(root=run.root)
-    selected = select_test(scan(config), run.selection)
+    selected = select_test(report or scan(config), run.selection)
     criterion = selected.criteria[run.selection.criterion]
-    test = run.root / selected.links[0].path
-    verify_harness(run, runner, test)
-    fingerprint = criterion_fingerprint(run.root, criterion, selected.links)
-    ident = item_name(EVAL_PREFIX, criterion.id)
+    return _Evaluation(
+        item_name(EVAL_PREFIX, criterion.id),
+        criterion_fingerprint(run.root, criterion, selected.links),
+        criterion.digest,
+        run.root / selected.links[0].path,
+    )
+
+
+def _run_entry(observation: PytestResult, directory: Path) -> dict[str, object]:
+    return {
+        "outcome": observation.outcome,
+        "detail": observation.detail,
+        "log_digest": file_digest(directory / "pytest.log"),
+        "observation_digest": observation.observation_digest,
+    }
+
+
+def produce(
+    run: EvidenceRun, runner: Runner, run_test: TestRunner, report: Report | None = None
+) -> Path:
+    """Run the selected test ``run.runs`` times and publish one evidence record for all runs.
+
+    Pass the criteria ``report`` already scanned from this checkout to avoid a second scan.
+    """
+    if not valid_run_count(run.runs):
+        raise GateError(f"pytest runs must be an integer from 1 through {MAX_RUNS}")
+    artifact = check_candidate(run)
+    evaluation = _resolve(run, report)
+    verify_harness(run, runner, evaluation.test_file)
     run.output.mkdir(parents=True, exist_ok=True)
     directory = Path(tempfile.mkdtemp(prefix="pytest-", dir=run.output))
-    observation = run_test(run, runner, directory)
-    verify_harness(run, runner, test, after=True)
+    outcomes, runs = [], []
+    for number in range(1, run.runs + 1):
+        run_dir = directory / run_directory_name(number, run.runs)
+        run_dir.mkdir(exist_ok=True)
+        observation = run_test(run, runner, run_dir)
+        verify_harness(run, runner, evaluation.test_file, after=True)
+        outcomes.append(RunOutcome(observation.outcome, observation.detail))
+        runs.append(_run_entry(observation, run_dir))
     if file_digest(runner.config) != runner.configuration_digest:
         raise GateError("pytest configuration changed during verification")
     if file_digest(run.artifact) != artifact:
         raise GateError("release artifact changed during verification")
+    combined = combine_runs(outcomes)
     record = {
-        "id": ident,
+        "id": evaluation.ident,
         "candidate": run.candidate,
         "environment": run.environment,
-        "fingerprint": fingerprint,
-        "outcome": observation.outcome,
-        "detail": observation.detail,
+        "fingerprint": evaluation.fingerprint,
+        "outcome": combined.outcome,
+        "detail": combined.detail,
         "artifact": artifact,
         "verification": {"kind": "test", "test": run.selection.test},
-        "property_digest": criterion.digest,
+        "property_digest": evaluation.property_digest,
         "configuration_digest": runner.configuration_digest,
         "runner_digest": runner.specification_digest,
         "harness_digest": runner.harness_digest,
@@ -242,11 +310,147 @@ def produce(run: EvidenceRun, runner: Runner, run_test: TestRunner) -> Path:
             "pytest_version": runner.version,
             "digest": runner.toolchain_digest,
         },
-        "log_digest": file_digest(directory / "pytest.log"),
-        "observation_digest": observation.observation_digest,
+        "run_count": run.runs,
+        "runs": runs,
     }
-    publish_text(directory / f"{ident}.json", json.dumps(record, indent=2))
+    publish_text(directory / f"{evaluation.ident}.json", json.dumps(record, indent=2))
     return directory
+
+
+@dataclass(frozen=True)
+class PytestEvaluation:
+    """One required evaluation of a decision, and the pytest selection that verifies it."""
+
+    ident: str
+    selection: TestSelection | None
+    runs: int = 1
+    obligation_fingerprint: str | None = None
+    problem: str | None = None
+    """Why no single pytest node can be selected; set exactly when ``selection`` is None."""
+
+
+class _GeneratedEvaluations:
+    """Map generated ``CRITEVAL-*`` evaluation IDs back to their criteria and linked tests."""
+
+    def __init__(self, report: Report, root: Path) -> None:
+        self.report = report
+        self.root = root
+        self.criteria: dict[str, list[str]] = defaultdict(list)
+        for ident in sorted(report.criteria):
+            self.criteria[item_name(EVAL_PREFIX, ident)].append(ident)
+
+    def select(self, ident: str, fingerprint: str) -> TestSelection | str:
+        """Return the selection for ``ident``, or why no single pytest test can be chosen."""
+        criteria = self.criteria.get(ident, [])
+        if len(criteria) != 1:
+            return f"{len(criteria)} criteria generate this evaluation"
+        return _criterion_selection(self.report, self.root, criteria[0], fingerprint)
+
+
+def _criterion_selection(
+    report: Report, root: Path, criterion_id: str, fingerprint: str
+) -> TestSelection | str:
+    """Select the criterion's one linked pytest test, or explain why none can be chosen.
+
+    A criterion linked to several tests is resolved by the one test whose generated fingerprint
+    is the policy's, as ``criteria --from-test`` registered it.
+    """
+    criterion = report.criteria[criterion_id]
+    if criterion.pending is not None or criterion.decision is not None:
+        return f"criterion {criterion_id} is not active"
+    tests = sorted({link.test for link in report.tests_for(criterion_id) if "::" in link.test})
+    candidates = []
+    for test in tests:
+        selection = TestSelection(criterion_id, test)
+        try:
+            selected = select_test(report, selection)
+        except ConfigurationError as error:
+            return str(error)
+        candidates.append((selection, criterion_fingerprint(root, criterion, selected.links)))
+    if len(candidates) > 1:
+        candidates = [item for item in candidates if item[1] == fingerprint]
+    if len(candidates) != 1:
+        return (
+            f"criterion {criterion_id} links {len(tests)} pytest tests and {len(candidates)} "
+            "match the policy fingerprint, select one with --criterion and --test"
+        )
+    return candidates[0][0]
+
+
+def _plan_entry(
+    ident: str, requirement: EvaluationRequirement, generated: _GeneratedEvaluations, runs: int
+) -> PytestEvaluation | None:
+    scope = requirement.verification
+    if isinstance(scope, dict) and scope.get("kind") == "test":
+        selection = TestSelection(ident, str(scope["test"]))
+        return PytestEvaluation(ident, selection, runs, requirement.fingerprint)
+    if not ident.startswith(f"{EVAL_PREFIX}-"):
+        return None
+    if requirement.property_ref is not None:
+        return PytestEvaluation(
+            ident, None, runs, problem="version 2 obligation declares no test verification"
+        )
+    chosen = generated.select(ident, requirement.fingerprint)
+    if isinstance(chosen, str):
+        return PytestEvaluation(ident, None, runs, problem=chosen)
+    return PytestEvaluation(ident, chosen, runs)
+
+
+def plan_pytest_evaluations(
+    policy: Path, decision: str, report: Report, root: Path
+) -> list[PytestEvaluation]:
+    """Return every required evaluation of ``decision`` that pytest verifies, in ID order.
+
+    Version 2 obligations with a ``test`` verification and generated ``CRITEVAL-*`` entries are
+    pytest evaluations. Other evaluations belong to other validators and are left out.
+    """
+    required = required_evaluations(policy, decision)
+    runs = load_runs(policy)
+    generated = _GeneratedEvaluations(report, root)
+    planned = (
+        _plan_entry(ident, requirement, generated, runs.get(ident, 1))
+        for ident, requirement in sorted(required.items())
+    )
+    return [entry for entry in planned if entry is not None]
+
+
+@dataclass(frozen=True)
+class DecisionEvidence:
+    directories: list[Path]
+    problems: list[tuple[str, str]]
+    """Evaluation ID and reason for each selected evaluation that produced no evidence."""
+
+
+def produce_decision(
+    run: EvidenceRun, policy: Path, decision: str, runner: Runner, run_test: TestRunner
+) -> DecisionEvidence:
+    """Produce one evidence run per pytest evaluation that ``decision`` requires.
+
+    ``run`` supplies the shared candidate, artifact, environment, output and limits; its own
+    selection and run count are replaced by each evaluation's. A failure for one evaluation is
+    reported, and the remaining evaluations are still produced.
+    """
+    check_candidate(run)
+    report = scan(run.criteria or Config(root=run.root))
+    planned = plan_pytest_evaluations(policy, decision, report, run.root)
+    if not planned:
+        raise GateError(f"decision {decision!r} requires no pytest evaluation")
+    directories, problems = [], []
+    for entry in planned:
+        if entry.selection is None:
+            problems.append((entry.ident, entry.problem or "no pytest selection"))
+            continue
+        evaluation_run = replace(
+            run,
+            selection=entry.selection,
+            runs=entry.runs,
+            obligation_fingerprint=entry.obligation_fingerprint,
+        )
+        try:
+            directories.append(produce(evaluation_run, runner, run_test, report))
+        except (GateError, ConfigurationError, OSError) as error:
+            problems.append((entry.ident, str(error)))
+    return DecisionEvidence(directories, problems)
 
 
 def pytest_worker_runner(deadline: Deadline = UNLIMITED) -> TestRunner:

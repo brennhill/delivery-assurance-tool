@@ -293,7 +293,14 @@ class TsfValidatorBoundaryTests(Workspace):
             with self.subTest(expected):
                 result = self.evaluate({"id": "E1", "tests": ["t1"]}, receipt)
                 self.assertIn(expected, self.message(result))
-        receipt = {**base, "verification": {"kind": "test", "test": "t1"}, "log_digest": DIGEST}
+        run = {"outcome": "pass", "detail": None, "log_digest": DIGEST, "observation_digest": None}
+        receipt = {
+            **base,
+            "verification": {"kind": "test", "test": "t1"},
+            "outcome": "pass",
+            "run_count": 1,
+            "runs": [run],
+        }
         result = self.evaluate({"id": "E1", "tests": ["t1"]}, receipt, **{"pytest.log": "x"})
         self.assertIn("log digest", self.message(result))
 

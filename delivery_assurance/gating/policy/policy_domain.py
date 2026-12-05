@@ -298,6 +298,35 @@ def load_sensitivity(path: Path) -> dict[str, Sensitivity]:
     return sensitivity
 
 
+MAX_RUNS = 20
+"""The most consecutive runs a policy may require of one pytest evaluation."""
+
+
+def valid_run_count(value: object) -> bool:
+    return type(value) is int and 1 <= value <= MAX_RUNS
+
+
+def load_runs(path: Path) -> dict[str, int]:
+    """Read the policy's top-level ``runs`` map; an evaluation without an entry runs once.
+
+    The map sits outside ``decisions``, so declaring or changing a run count never changes an
+    evaluation's fingerprint.
+    """
+    policy = read_json(path, "policy")
+    entries = policy.get("runs", {}) if isinstance(policy, dict) else None
+    if not isinstance(entries, dict):
+        raise GateError("policy runs must map evaluation IDs to run counts")
+    required = _required_evaluation_ids(policy)
+    runs = {}
+    for ident, count in entries.items():
+        if ident not in required:
+            raise GateError(f"runs names {ident!r}, which no decision requires")
+        if not valid_run_count(count):
+            raise GateError(f"runs for {ident!r} must be an integer from 1 through {MAX_RUNS}")
+        runs[ident] = count
+    return runs
+
+
 def fault_digest(fault: Fault, policy_dir: Path) -> str:
     """Digest a fault's definition and, for a patch, the patch file's bytes."""
     payload: dict[str, object] = {"fault": fault.definition()}
