@@ -284,6 +284,20 @@ must discover and review the actual boundary inventory and ensure the approved n
 mutate and resume the real persistence path, and verify the resulting state. The native evidence
 verifier rejects missing control, wrong candidate or a counterexample accepted by the oracle.
 
+### Resource-intensive operations
+
+Classify resource-intensive operations independently in the protected inventory's
+`resource_intensive_operations` (and separately list cancellable members in
+`cancellable_resource_operations`). Each must have `significance: [resource-intensive, ...]`
+and a `resources` section in its Outcome Contract. Both inventory lists are required when
+resource contracts are present, including an explicit empty cancellation list when appropriate.
+Observed workload sizes, project-owned ceilings and growth bounds, admission capacity,
+unrelated-operation responsiveness and cancellation resource lifetime each have exact native
+positive/negative proofs. See the [resource contract schema and review requirements](docs/OUTCOME-CONTRACTS-PROPOSAL.md#resource-intensive-operation-safety).
+The reviewed budget document is itself a proof-definition input; changing a limit
+invalidates the approval and native receipt fingerprints. There is no universal memory,
+CPU, elapsed-time or concurrency threshold, nor a new testing language.
+
 ### Exact native tests and protected receipts
 
 `delivery_assurance_outcome_native` adds one concrete `native-test-v1` adapter for
