@@ -11,4 +11,9 @@ def commands() -> dict[str, Callable[[list[str]], int]]:
 
         return criterion_cli_main(argv)
 
-    return {"criteria": _criteria}
+    def _refresh(argv: list[str]) -> int:
+        from .graph.graph_cli import graph_cli_main
+
+        return graph_cli_main(argv)
+
+    return {"criteria": _criteria, "refresh": _refresh}

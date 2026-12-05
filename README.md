@@ -115,12 +115,20 @@ This walkthrough follows one guarantee from a requirement to a blocking CI job. 
 
 ### When a gated test changes
 
-Editing a gated test is meant to invalidate its evidence. To restore a passing gate:
+Editing a gated test is meant to invalidate its evidence. `refresh` runs the review steps for one criterion:
 
-1. Re-run step 4's `criteria --emit-tsf ... --from-test` to regenerate the evaluation, then mark the changed items reviewed with `trudag manage set-item <ITEM>` and `trudag manage set-link <PARENT> <CHILD>`. Commit the workspace.
-2. Update the policy entry with `criteria --emit-tsf "$WORKSPACE" --policy assurance/policy.json`, and get the change reviewed.
-3. If the test is a harness input, review the edit, delete `assurance/runner.json`, re-run `pytest-evidence init`, and give CI the new runner digest.
-4. Produce fresh evidence and sensitivity receipts.
+```sh
+delivery-assurance refresh importer.SC1 --root . --workspace "$WORKSPACE" \
+  --policy assurance/policy.json --decision merge --runner assurance/runner.json
+```
+
+It re-emits the claim and evaluation exactly as step 4's `criteria --emit-tsf ... --from-test` does. It uses the criterion's only linked test, or the node given with `--test` when several tests are linked. Then it prints a reviewable plan on stdout:
+
+- `trudag manage set-item <ITEM>` for each item it created or changed, and `trudag manage set-link <PARENT> <CHILD>` for their link. Run them in the workspace after review, then commit the workspace.
+- The evaluation's policy fingerprint, old and new. The policy is unchanged until you rerun with `--write`, which updates only that entry and replaces the file atomically. Version 1 policies only.
+- With `--runner`, whether the test is an approved harness input and whether the harness digest changed. If either needs action, review the edit, delete `assurance/runner.json`, re-run `pytest-evidence init`, and give CI the new runner digest.
+
+Pass `--config` when the criteria generator used custom discovery settings, and `--trudag` for a pinned executable. `refresh` exits 0 when nothing changed, 1 when something needs review, and 2 on an error such as an ambiguous link, a missing graph or an unusable policy or runner. Then produce fresh evidence and sensitivity receipts.
 
 `policy-diff` reports the digest updates as refreshes, which need no approval.
 
@@ -138,6 +146,8 @@ Coding assistants can guide this flow interactively. See [Onboard with agent ski
 | `delivery-assurance pytest-evidence` | Run one approved test and write candidate-bound evidence | — | the evidence could not be produced |
 | `delivery-assurance pytest-evidence init` | Write and digest the approved runner specification | — | probe or write failed |
 | `delivery-assurance pytest-evidence sensitivity` | Run a required test under each declared fault and, with `--generate`, each generated mutant | a fault went undetected or mutants survived below the kill ratio | receipts could not be produced or a run was incomplete |
+| `delivery-assurance evidence run` | Run one test command of any stack and write candidate-bound evidence | — | the evidence could not be produced |
+| `delivery-assurance refresh` | Re-emit one criterion's evaluation after its test changed and print what needs review | items, the policy entry or the runner need review | ambiguous link, missing graph, or unusable policy or runner |
 | `delivery-assurance fingerprints` | Check or refresh policy digests from declared inputs | a digest is stale | invalid manifest |
 | `delivery-assurance policy-diff` | Require approval for weakening policy changes | an unapproved weakening or an invalid approval | unusable input, or signed approvals without the verifier |
 | `delivery-assurance verify-decision` | Verify a signed gate decision for a candidate | the signed decision did not pass | the bundle, signer, statement, candidate, or decision cannot be verified |
@@ -584,6 +594,47 @@ Pass the SHA-256 of the approved runner JSON to the gate with `--runner-digest`.
 
 For a source candidate, supply `--provenance` with a protected build receipt containing the immutable `source` identity and `artifact` SHA-256. The runner matches both fields to the expected candidate and observed artifact. When the candidate identifies source, pass the expected release SHA-256 to the gate with `--artifact-digest`. When you pass `--runner-digest` or `--artifact-digest`, every required result must state the pinned field with that value. A result that omits it is incomplete. The built-in pytest validator always states both. Keep the approved test harness, runner spec, build receipt, interpreter environment, and evidence directory under the protected workflow's control. Execute untrusted artifacts outside the protected harness's process and filesystem boundary. The trust boundary below describes how to arrange those inputs.
 
+### Run and validate a non-pytest evaluation
+
+For a stack without pytest, `evidence run` runs one test command as an argument list, without a shell, and writes the same kind of candidate-bound run directory as the pytest producer.
+
+```sh
+DELIVERY_ASSURANCE_COMMAND_EVIDENCE_DIR="$(
+  delivery-assurance evidence run --evaluation EVAL-CART_SC1 \
+    --artifact "$ARTIFACT" --candidate "$ARTIFACT_DIGEST" --environment "$ENVIRONMENT" \
+    --output "$TRUSTED_EVIDENCE_DIR" --junit reports/junit.xml --testcase "cart adds item" \
+    --timeout 600 -- npx jest --ci --reporters=jest-junit
+)" || exit $?
+export DELIVERY_ASSURANCE_COMMAND_EVIDENCE_DIR
+```
+
+The command runs in the current directory with the artifact path in `DELIVERY_ASSURANCE_TEST_ARTIFACT`. Its output is streamed to `command.log` in the run directory. The record holds the evaluation, candidate, environment, command arguments, exit status, log digest and artifact digest. The candidate must be the artifact's digest unless `--provenance` supplies a build receipt, as for pytest. `--timeout` bounds the command and `--deadline` bounds the whole invocation.
+
+| Observation | Outcome |
+| --- | --- |
+| Without `--junit`: exit 0 | pass |
+| Without `--junit`: any other exit status | fail, a verified contradiction |
+| With `--junit` and `--testcase`: the testcase passed | pass |
+| With `--junit` and `--testcase`: the testcase failed | fail, a verified contradiction |
+| The testcase was skipped, errored, is missing or matches twice, or the report is missing or unreadable | incomplete |
+| The command timed out, exceeded the deadline or could not start | incomplete |
+
+A testcase matches by its `name` attribute or by `classname.name`. The producer copies the report into the run directory and records its digest. The producer exits 0 whenever it published a record, and 2 when it could not, for example when the artifact changed during the run.
+
+The built-in `command_evidence` validator reads the record from `DELIVERY_ASSURANCE_COMMAND_EVIDENCE_DIR`, which may name one run or the `--output` parent with exactly one run per evaluation. Declare the evaluation in its TSF item:
+
+```yaml
+evidence:
+    type: command_evidence
+    configuration:
+        id: EVAL-CART_SC1
+        command: ["npx", "jest", "--ci", "--reporters=jest-junit"]
+        testcase: cart adds item
+        fingerprint: sha256:<the policy fingerprint for EVAL-CART_SC1>
+```
+
+The validator refuses a record for another evaluation, command or testcase, a log or JUnit report whose digest changed, and an outcome that disagrees with the recorded exit status or testcase. It reports the configured `fingerprint`, so derive it from the check's declared inputs with `fingerprints --inputs` and keep the item and the policy in step. The record carries no runner digest, so gate command evaluations without `--runner-digest`.
+
 ### Run the importer example
 
 Use the source checkout's dev environment and a pinned TruDAG executable with Delivery Assurance installed alongside it. Each run takes a new output directory.
@@ -686,4 +737,4 @@ Ruff enables all stable rule families with exceptions documented in `pyproject.t
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
 
-Last checked at: 2026-12-05T22:33:21Z
+Last checked at: 2026-12-05T22:33:34Z

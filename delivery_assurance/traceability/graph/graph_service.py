@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol
 
 from delivery_assurance.gating.policy.policy_domain import render_policy
@@ -209,6 +210,15 @@ def _prune_claims(workspace: Path, wanted: dict[str, str], protected_items: set[
 def generate_test_eval(
     config: Config, report: Report, selection: TestSelection, graph: GraphEditor, decision: str
 ) -> dict[str, object]:
+    leaf = item_name(EVAL_PREFIX, selection.criterion)
+    fingerprint = _register_test_eval(config, report, selection, graph, decision)
+    return {"version": 1, "decisions": {decision: {leaf: fingerprint}}}
+
+
+def _register_test_eval(
+    config: Config, report: Report, selection: TestSelection, graph: GraphEditor, decision: str
+) -> str:
+    """Write the claim and pytest evaluation of one linked test, register and link them."""
     selected = select_test(report, selection)
     criterion = selected.criteria[selection.criterion]
     if not graph.has_graph():
@@ -229,10 +239,92 @@ def generate_test_eval(
     graph.ensure_item(claim)
     graph.ensure_item(leaf)
     graph.ensure_link(claim, leaf)
+    return fingerprints[leaf]
+
+
+@dataclass(frozen=True)
+class RefreshRequest:
+    criterion: str
+    test: str | None
+    """Exact test node; None selects the criterion's only linked test."""
+    policy: Path
+    decision: str
+    is_write: bool = False
+
+
+@dataclass(frozen=True)
+class RefreshResult:
+    test: str
+    test_path: str
+    review_commands: tuple[str, ...]
+    leaf: str
+    old_fingerprint: str | None
+    new_fingerprint: str
+    is_policy_written: bool
+
+    @property
+    def is_policy_changed(self) -> bool:
+        return self.old_fingerprint != self.new_fingerprint
+
+    @property
+    def has_changes(self) -> bool:
+        return bool(self.review_commands) or self.is_policy_changed
+
+
+def _linked_test(report: Report, criterion: str) -> str:
+    if criterion not in report.criteria:
+        raise ConfigurationError(f"expected an active criterion, got {criterion!r}")
+    tests = sorted({link.test for link in report.tests_for(criterion)})
+    if len(tests) != 1:
+        raise ConfigurationError(f"{criterion} links {len(tests)} tests; choose one with --test")
+    return tests[0]
+
+
+def _policy_fingerprint(data: dict[str, Any], decision: str, leaf: str) -> str | None:
+    entries = data.get("decisions", {}).get(decision, {})
+    value = entries.get(leaf)
+    if value is not None and not isinstance(value, str):
+        raise ConfigurationError(f"policy entry {decision}.{leaf} is not a version 1 fingerprint")
+    return value
+
+
+def _item_bytes(workspace: Path, names: tuple[str, ...]) -> dict[str, bytes | None]:
     return {
-        "version": 1,
-        "decisions": {decision: {leaf: fingerprints[leaf]}},
+        name: (workspace / f"{name}.md").read_bytes()
+        if (workspace / f"{name}.md").is_file()
+        else None
+        for name in names
     }
+
+
+def refresh_criterion(
+    config: Config, report: Report, request: RefreshRequest, graph: GraphEditor
+) -> RefreshResult:
+    """Re-emit one criterion's pytest evaluation and report what now needs review.
+
+    The claim and evaluation are rewritten and registered exactly as ``criteria --from-test``
+    does. The policy changes only when ``request.is_write`` is set, and then only this one
+    evaluation's entry, published atomically.
+    """
+    test = request.test if request.test is not None else _linked_test(report, request.criterion)
+    selection = TestSelection(request.criterion, test)
+    path = select_test(report, selection).links[0].path
+    policy = load_generation_policy(request.policy)
+    claim = item_name(CLAIM_PREFIX, request.criterion)
+    leaf = item_name(EVAL_PREFIX, request.criterion)
+    old = _policy_fingerprint(policy, request.decision, leaf)
+    before = _item_bytes(graph.workspace, (claim, leaf))
+    new = _register_test_eval(config, report, selection, graph, request.decision)
+    after = _item_bytes(graph.workspace, (claim, leaf))
+    changed = [name for name in (claim, leaf) if before[name] != after[name]]
+    commands = [f"trudag manage set-item {name}" for name in changed]
+    if changed:
+        commands.append(f"trudag manage set-link {claim} {leaf}")
+    is_written = request.is_write and old != new
+    if is_written:
+        policy.setdefault("decisions", {}).setdefault(request.decision, {})[leaf] = new
+        publish_text(request.policy, render_policy(policy) + "\n")
+    return RefreshResult(test, path, tuple(commands), leaf, old, new, is_written)
 
 
 def load_generation_policy(policy: Path) -> dict[str, Any]:

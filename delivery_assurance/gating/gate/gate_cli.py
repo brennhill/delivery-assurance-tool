@@ -31,10 +31,11 @@ def gate_cli_main(argv: list[str]) -> int:
         description=__doc__,
         allow_abbrev=False,
         epilog="Other commands (each accepts --help): init (scaffold a first setup), doctor "
-        "(diagnose a setup), systems (gate several graphs), criteria "
-        "(link criteria to tests), pytest-evidence [init|sensitivity] (produce evidence), "
-        "fingerprints (derive policy digests), policy-diff (review weakening changes), "
-        "verify-decision (check a signed decision).",
+        "(diagnose a setup), systems (gate several graphs), criteria (link criteria to tests), "
+        "refresh (re-emit one criterion after its test changed), "
+        "pytest-evidence [init|sensitivity] (produce evidence), evidence run (produce evidence "
+        "from any test command), fingerprints (derive policy digests), policy-diff (review "
+        "weakening changes), verify-decision (check a signed decision).",
     )
     parser.add_argument("--workspace", required=True, type=Path, help="trusted TSF Git checkout")
     parser.add_argument("--policy", required=True, type=Path, help="trusted versioned policy JSON")

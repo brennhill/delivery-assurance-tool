@@ -46,10 +46,20 @@ def read_snapshot(path: Path, label: str) -> tuple[object, str]:
     return data, "sha256:" + hashlib.sha256(raw).hexdigest()
 
 
-def _digest(value: str, label: str) -> str:
-    if not matches(FINGERPRINT, value):
+def _digest(value: object, label: str) -> str:
+    if not isinstance(value, str) or not matches(FINGERPRINT, value):
         raise GateError(f"runner specification {label} must be a SHA-256 digest")
     return value
+
+
+def _harness_inputs(inputs: object) -> tuple[str, ...]:
+    if (
+        not isinstance(inputs, list)
+        or not inputs
+        or not all(isinstance(v, str) and v for v in inputs)
+    ):
+        raise GateError("runner specification requires a nonempty harness input list")
+    return tuple(inputs)
 
 
 @dataclass(frozen=True)
@@ -83,13 +93,7 @@ class Runner:
             isinstance(data[key], str) and data[key].strip() for key in fields - {"harness_inputs"}
         ):
             raise GateError("runner specification fields must be nonempty strings")
-        inputs = data["harness_inputs"]
-        if (
-            not isinstance(inputs, list)
-            or not inputs
-            or not all(isinstance(v, str) and v for v in inputs)
-        ):
-            raise GateError("runner specification requires a nonempty harness input list")
+        inputs = _harness_inputs(data["harness_inputs"])
         runner = cls(
             (spec.parent / data["python"]).absolute(),
             (spec.parent / data["config"]).resolve(),
@@ -99,7 +103,7 @@ class Runner:
             spec_digest,
             _digest(data["toolchain_digest"], "toolchain_digest"),
             _digest(data["harness_digest"], "harness_digest"),
-            tuple(inputs),
+            inputs,
         )
         if file_digest(runner.python) != runner.python_digest:
             raise GateError("runner Python digest differs from the protected specification")
@@ -141,15 +145,42 @@ def verify_harness(run: EvidenceRun, runner: Runner, test: Path, *, after: bool 
 
 
 def check_candidate(run: EvidenceRun) -> str:
-    artifact = file_digest(run.artifact)
-    if run.provenance is None:
-        if not matches(FINGERPRINT, run.candidate) or run.candidate != artifact:
+    return candidate_artifact(run.artifact, run.candidate, run.provenance)
+
+
+def candidate_artifact(artifact_path: Path, candidate: str, provenance: Path | None) -> str:
+    """Return the artifact digest once it is bound to ``candidate``.
+
+    Without a build receipt the candidate must be the artifact's own digest; with one, the
+    protected receipt must name exactly this source candidate and artifact digest.
+    """
+    artifact = file_digest(artifact_path)
+    if provenance is None:
+        if not matches(FINGERPRINT, candidate) or candidate != artifact:
             raise GateError("artifact digest differs from the expected candidate")
     else:
-        build = read_json(run.provenance, "protected build provenance", max_bytes=MAX_RECORD_BYTES)
-        if build != {"source": run.candidate, "artifact": artifact}:
+        build = read_json(provenance, "protected build provenance", max_bytes=MAX_RECORD_BYTES)
+        if build != {"source": candidate, "artifact": artifact}:
             raise GateError("protected build provenance does not match the candidate and artifact")
     return artifact
+
+
+def run_directory(evidence_dir: Path, ident: str, kind: str = "pytest") -> Path:
+    """Return the producer run directory holding ``ident``'s evidence.
+
+    ``evidence_dir`` may name one producer run, or the ``--output`` parent of several runs so
+    that one gate run can verify several evaluations. A parent must hold exactly one run for
+    each evaluation, so an older run can never be picked over a newer one. ``kind`` names the
+    producer in diagnostics.
+    """
+    if (evidence_dir / f"{ident}.json").is_file():
+        return evidence_dir
+    runs = sorted(path.parent for path in evidence_dir.glob(f"*/{ident}.json"))
+    if len(runs) > 1:
+        raise GateError(f"{evidence_dir} holds {len(runs)} {kind} runs for {ident}")
+    if not runs:
+        raise GateError(f"{evidence_dir} holds no {kind} evidence for {ident}")
+    return runs[0]
 
 
 @dataclass(frozen=True)
@@ -288,3 +319,27 @@ def initialize_runner(request: RunnerInit, probe: InterpreterProbe) -> str:
     publish_text(request.spec, json.dumps(specification, indent=2) + "\n")
     Runner.load(request.spec)
     return file_digest(request.spec)
+
+
+@dataclass(frozen=True)
+class HarnessReview:
+    """Whether a test file is an approved harness input and whether the harness drifted."""
+
+    is_input: bool
+    is_changed: bool
+
+
+def review_harness(spec: Path, root: Path, test: str) -> HarnessReview:
+    """Compare ``root``'s harness with the runner specification's approved digest.
+
+    Only the harness fields are read, so this works outside the approved interpreter. A changed
+    digest means the runner must be re-approved with ``pytest-evidence init``.
+    """
+    data, _ = read_snapshot(spec, "protected runner specification")
+    if not isinstance(data, dict):
+        raise GateError("invalid protected runner specification")
+    inputs = _harness_inputs(data.get("harness_inputs"))
+    approved = _digest(data.get("harness_digest"), "harness_digest")
+    path = (root / test).resolve()
+    is_input = any(path.is_relative_to((root / name).resolve()) for name in inputs)
+    return HarnessReview(is_input, input_digest(root, inputs) != approved)

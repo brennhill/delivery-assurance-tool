@@ -19,6 +19,7 @@ delivery-assurance = "delivery_assurance.main:main"
 
 [project.entry-points."trustable.validator.plugins"]
 delivery_assurance = "delivery_assurance.evidence.test_run.test_run_validator"
+delivery_assurance_command = "delivery_assurance.evidence.command_run.command_run_validator"
 
 [tool.setuptools.packages.find]
 include = ["delivery_assurance*"]

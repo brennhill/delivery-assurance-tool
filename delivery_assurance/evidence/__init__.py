@@ -20,4 +20,13 @@ def commands() -> dict[str, Callable[[list[str]], int]]:
 
         return fingerprint_cli_main(argv)
 
-    return {"pytest-evidence": _pytest_evidence, "fingerprints": _fingerprints}
+    def _evidence(argv: list[str]) -> int:
+        from .command_run.command_run_cli import command_run_cli_main
+
+        return command_run_cli_main(argv)
+
+    return {
+        "pytest-evidence": _pytest_evidence,
+        "fingerprints": _fingerprints,
+        "evidence": _evidence,
+    }

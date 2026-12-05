@@ -6,7 +6,7 @@ import re
 import tempfile
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any, Never
+from typing import Any, Never, TypeAlias
 
 STABLE_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]*")
 FINGERPRINT = re.compile(r"sha256:[0-9a-f]{64}")
@@ -16,6 +16,10 @@ INCOMPLETE = 2
 RESULTS_FILE = "DELIVERY_ASSURANCE_RESULTS_FILE"
 """Environment variable naming the fresh file trusted validators append results to."""
 CONTRADICTION = 1
+
+# TruDAG discovers a validator by comparing its signature with ``dict[str, yaml]``; this alias
+# matches the pinned definition without importing TruDAG for other commands.
+yaml: TypeAlias = str | int | float | bool | list["yaml"] | dict[str, "yaml"]  # noqa: PYI042
 
 
 class GateError(ValueError):
