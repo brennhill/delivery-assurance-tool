@@ -385,8 +385,8 @@ def concurrency_definition(raw, contract, clauses, proofs):
     return raw
 
 
-def contract_definition(raw, operation, owner, phases, proofs, report, profile):
-    versioned(raw, ('operation', 'owner', 'entrypoint', 'significance', 'boundaries', 'effects', 'scenarios', 'clauses'), ('dispositions', 'concurrency'))
+def contract_definition(raw, operation, owner, phases, proofs, report, profile, contract_path=None):
+    versioned(raw, ('operation', 'owner', 'entrypoint', 'significance', 'boundaries', 'effects', 'scenarios', 'clauses'), ('dispositions', 'concurrency', 'resources'))
     require(raw['operation'] == operation and raw['owner'] == owner, f'{operation}: catalog identity mismatch')
     prose(raw['entrypoint']); identifiers(raw['significance'])
     for field in ('boundaries', 'effects'):
@@ -446,6 +446,11 @@ def contract_definition(raw, operation, owner, phases, proofs, report, profile):
             f'{operation}: significant asynchronous operation lacks concurrency invariants')
     if 'concurrency' in raw:
         result['concurrency'] = concurrency_definition(raw['concurrency'], raw, clauses, proofs)
+    require(('resource-intensive' in raw['significance']) == ('resources' in raw),
+            f'{operation}: resource-intensive classification requires a resource contract')
+    if 'resources' in raw:
+        from delivery_assurance_outcome_resources import resource_definition
+        result['resources'] = resource_definition(raw['resources'], raw, clauses, proofs, contract_path)
     if 'dispositions' in raw:
         result['dispositions'] = validate_obligations(raw, profile, proofs)
     else:
@@ -516,7 +521,9 @@ def load_catalog(path, root, report: Report, phases=('merge', 'pre-release'), pl
         contract_path = contained(path.parent, entry['contract'])
         declarations.append(contract_path)
         raw = read_document(contract_path)
-        operations[operation] = contract_definition(raw, operation, owner, phases, proofs, report, profile)
+        operations[operation] = contract_definition(raw, operation, owner, phases, proofs, report, profile,
+                                                    contract_path.relative_to(root.resolve()).as_posix()
+                                                    if contract_path.is_relative_to(root.resolve()) else None)
     return Admission(operations, proofs, tuple(sorted(missing)), fingerprints, {key: value.digest for key, value in report.criteria.items()}, tuple(phases), digest(profile, 'profile'), anchors, proof_inputs,
                      tuple(sorted({path.relative_to(root.resolve()).as_posix() for path in declarations if path.is_relative_to(root.resolve())})))
 
@@ -536,7 +543,7 @@ def admit(admission, inventory, approved_lock, findings):
     additional capabilities require a future protected profile implementation.
     """
     require(admission.full_inventory, 'full approved inventory required for admission')
-    versioned(inventory, ('operations',), ('asynchronous_operations',))
+    versioned(inventory, ('operations',), ('asynchronous_operations', 'resource_intensive_operations', 'cancellable_resource_operations'))
     operations = named(inventory['operations'])
     require(set(operations) == set(admission.operations), 'inventory and active contracts differ')
     for name, owner in operations.items():
@@ -548,6 +555,8 @@ def admit(admission, inventory, approved_lock, findings):
     approved_async = {ident(name) for name in declared}
     require(len(approved_async) == len(declared) and approved_async == asynchronous,
             'protected asynchronous inventory and contracts differ')
+    from delivery_assurance_outcome_resources import validate_resource_inventory
+    validate_resource_inventory(admission.operations, inventory)
     require(not admission.missing_selectors, 'unresolved native definitions')
     require(approved_lock == contract_lock(admission), 'definitions differ from approved lock')
     versioned(findings, ('open',))
