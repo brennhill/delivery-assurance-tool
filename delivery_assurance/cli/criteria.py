@@ -1,6 +1,7 @@
 """Check that every requirement criterion has a stable ID and linked evidence."""
 
 import argparse
+import datetime as dt
 import json
 import sys
 from pathlib import Path
@@ -16,6 +17,7 @@ from delivery_assurance.criteria import (
     TestSelection,
     build_config,
     evaluate,
+    evaluate_expiry,
     evaluate_results,
     load_lock,
     read_config_values,
@@ -100,6 +102,12 @@ def criteria_parser() -> argparse.ArgumentParser:
         "--decision", default="merge", help="policy decision to refresh (default merge)"
     )
     parser.add_argument(
+        "--today",
+        type=dt.date.fromisoformat,
+        metavar="YYYY-MM-DD",
+        help="date used for pending and decision expiry (default: today)",
+    )
+    parser.add_argument(
         "--test-results",
         action="append",
         type=Path,
@@ -138,12 +146,14 @@ def main(argv: list[str]) -> int:  # noqa: C901, PLR0912
                 )
             )
             return 0
+        today = args.today or dt.datetime.now(dt.UTC).date()
         if args.write_lock:
             if not config.lock:
                 raise ConfigurationError("--write-lock needs a lock path")
-            write_lock(config, report)
+            write_lock(config, report, load_lock(config), today)
         lock = load_lock(config)
         evaluate(config, report, lock)
+        expiring = evaluate_expiry(config, report, lock, today)
         observed: dict[str, str] = {}
         if args.test_results:
             reports = [
@@ -169,6 +179,7 @@ def main(argv: list[str]) -> int:  # noqa: C901, PLR0912
                             "doc": c.doc,
                             "line": c.line,
                             "pending": c.pending,
+                            "until": c.until,
                             "decision": c.decision,
                             "tests": sorted({link.test for link in report.tests_for(c.id)}),
                             "checks": sorted(k.id for k in report.checks_for(c.id)),
@@ -207,4 +218,7 @@ def main(argv: list[str]) -> int:  # noqa: C901, PLR0912
         )
         for criterion in pending:
             print(f"  pending {criterion.id}: {criterion.pending}", file=sys.stderr)
+    if not args.json:
+        for warning in expiring:
+            print(f"  expiring {warning}", file=sys.stderr)
     return 1 if report.findings else 0

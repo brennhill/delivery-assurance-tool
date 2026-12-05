@@ -181,7 +181,9 @@ checks:
     proves: [goal.SC6]
 ```
 
-A decision goes right after the ID: `**[schema.SC6]** (decision: Brenn, 2026-11-28, https://github.com/org/repo/pull/12)`. The record is a URL or a repository file; a file must exist. A URL is checked for form only, since the scan never uses the network. A decided criterion needs no test and is counted on stderr.
+A decision goes right after the ID: `**[schema.SC6]** (decision: Brenn, 2026-11-28, https://github.com/org/repo/pull/12)`. The record is a URL or a repository file; a file must exist. A URL is checked for form only, since the scan never uses the network. A decided criterion needs no test and is counted on stderr. Add `; review: YYYY-MM-DD` inside the parentheses when the decision should be revisited.
+
+Pending criteria expire so a temporary exemption cannot become permanent. `--write-lock` records the day each pending criterion was first locked, and the criterion expires `pending_max_days` (default 90) later. Write `(pending: <reason>; until: YYYY-MM-DD)` to set the date explicitly. A decision expires only on its `review` date. The scan lists items that expire within 14 days on stderr, then reports them as findings once the date passes. Use `--today YYYY-MM-DD` for a fixed evaluation date.
 
 Register the pytest marker (`markers = ["criterion(id): success criterion this test proves"]`) if you run pytest with `--strict-markers`.
 
@@ -197,6 +199,9 @@ Register the pytest marker (`markers = ["criterion(id): success criterion this t
 | `linked-failing`, `linked-skipped`, `linked-not-run` | With `--test-results`: a linked test failed, every linked test was skipped, or no linked test appears in the results. |
 | `check-incomplete`, `check-kind`, `duplicate-check` | A check lacks one of `id`, `kind`, `command`, `lane`, `proves`; has another kind; or reuses an id. A malformed manifest exits 2. |
 | `decision-incomplete`, `decision-record-missing` | A decision lacks approver, ISO date or record, or its record file does not exist. |
+| `pending-expired`, `decision-review-due` | A pending criterion passed its `until` date or maximum age, or a decision passed its `review` date. Prove or decide the criterion, or record a new date. |
+| `pending-unrecorded` | With a lock file, a pending criterion has no recorded start. Run `--write-lock` to start its clock. |
+| `expiry-invalid` | An `until` (pending) or `review` (decision) date is malformed or uses the wrong key. |
 | `unrecorded`, `changed`, `retired` | The criterion is new, its text changed under the same ID (a silent renumbering or rewording), or it was removed, compared with the committed lock file. Make the tests follow, then run `--write-lock`. |
 
 A link alone shows that a test claims the criterion, not that it passed. Pass the run's JUnit XML with `--test-results` (repeatable) to check outcomes too. pytest writes it with `--junitxml=PATH`, and most JavaScript runners have a JUnit reporter. Python cases are matched through their `classname`. Other languages need the reporter's `file` attribute, and a test title may carry its suite names as a prefix. Parameterized cases combine. One linked failure is a finding even when another linked test passed. With `--json`, each criterion lists `test_outcomes`.
@@ -206,9 +211,9 @@ pytest --junitxml=reports/junit.xml
 delivery-assurance criteria --root . --test-results reports/junit.xml
 ```
 
-Exit 0 means clean, 1 means findings (printed to stderr), 2 means invalid configuration. The lock file (`criteria.lock.json` by default) records a digest of each criterion's text; commit it with the documents. `--no-lock` turns renumbering detection off.
+Exit 0 means clean, 1 means findings (printed to stderr), 2 means invalid configuration. The lock file (`criteria.lock.json` by default) records a digest of each criterion's text and the start day of each pending criterion; commit it with the documents. `--no-lock` turns renumbering detection off.
 
-Configure paths with flags or a JSON file passed as `--config`, with the keys `docs`, `exclude`, `tests` (glob lists), `section`, `id_pattern` (a regex with a named group `id` and an optional group `slug`) and `lock`. In commit hooks, pass `--changed <paths>`: the command exits 0 at once unless a document, test or the lock changed, and otherwise scans everything.
+Configure paths with flags or a JSON file passed as `--config`, with the keys `docs`, `exclude`, `tests` (glob lists), `section`, `id_pattern` (a regex with a named group `id` and an optional group `slug`), `lock`, `evidence` and `pending_max_days`. In commit hooks, pass `--changed <paths>`: the command exits 0 at once unless a document, test or the lock changed, and otherwise scans everything.
 
 ```sh
 delivery-assurance criteria --root . --config criteria.json --changed $(git diff --name-only --cached)

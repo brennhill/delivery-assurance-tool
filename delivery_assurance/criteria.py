@@ -17,6 +17,7 @@ TSF emission lives in `criteria_tsf`; terminal output and exit codes live in `cl
 from __future__ import annotations
 
 import ast
+import datetime as dt
 import fnmatch
 import hashlib
 import json
@@ -49,6 +50,8 @@ DEFAULT_ID_PATTERN = r"\*\*\[(?P<id>(?P<slug>[a-z0-9][a-z0-9-]*)\.SC(?P<number>[
 DEFAULT_LOCK = "criteria.lock.json"
 DEFAULT_EVIDENCE = "assurance/evidence.yaml"
 DEFAULT_RESULTS = "assurance/results"
+DEFAULT_PENDING_MAX_DAYS = 90
+EXPIRY_WARNING_DAYS = 14
 CHECK_KINDS = ("gate", "smoke", "ci-check")
 CHECK_FIELDS = ("id", "kind", "command", "lane", "proves")
 GENERATED_BY = "delivery-assurance criteria"
@@ -60,6 +63,7 @@ _ITEM = re.compile(r"^(?:[-*+]|\d+[.)])\s+(?P<body>.*)$")
 _PENDING = re.compile(r"^\s*\(pending(?::\s*(?P<reason>[^)]*))?\)")
 _DECISION = re.compile(r"^\s*\(decision(?::\s*(?P<body>[^)]*))?\)")
 _DATE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_EXPIRY = re.compile(r";\s*(?P<key>until|review):\s*(?P<date>[^;]*?)\s*$")
 _URL = re.compile(r"^https?://\S+$")
 _ANY_ID = r"[A-Za-z0-9][A-Za-z0-9_.-]*[0-9]"
 _MARKER = re.compile(r"\bmark\.criterion\(\s*(?P<args>[^)]*)\)")
@@ -83,7 +87,8 @@ class Criterion:
     line: int
     text: str
     pending: str | None = None  # None: active; otherwise the reason it is pending
-    decision: dict[str, str] | None = None  # approver, date and record of a settling human decision
+    decision: dict[str, str] | None = None  # approver, date, record and optional review date
+    until: str | None = None  # explicit expiry of a pending criterion, YYYY-MM-DD
 
     @property
     def digest(self) -> str:
@@ -152,6 +157,7 @@ class Config:
     lock: str | None = DEFAULT_LOCK
     evidence: str = DEFAULT_EVIDENCE
     results: str = DEFAULT_RESULTS
+    pending_max_days: int = DEFAULT_PENDING_MAX_DAYS
 
     def __post_init__(self) -> None:
         try:
@@ -247,8 +253,11 @@ def parse_doc(config: Config, relative: str, report: Report) -> None:  # noqa: C
         rest = text[found.end() :]
         pending = None
         status = _PENDING.match(rest)
+        until = None
         if status:
-            pending = (status.group("reason") or "").strip()
+            pending, until = _split_expiry(
+                (status.group("reason") or "").strip(), "until", relative, number, ident, report
+            )
             if not pending:
                 report.add(
                     relative,
@@ -274,13 +283,41 @@ def parse_doc(config: Config, relative: str, report: Report) -> None:  # noqa: C
                 f"line {number}: also {other.doc} line {other.line}",
             )
             continue
-        report.criteria[ident] = Criterion(ident, relative, number, rest.strip(), pending, decision)
+        report.criteria[ident] = Criterion(
+            ident, relative, number, rest.strip(), pending, decision, until
+        )
+
+
+def valid_date(text: str) -> bool:
+    if not _DATE.match(text):
+        return False
+    try:
+        dt.date.fromisoformat(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _split_expiry(  # noqa: PLR0913, PLR0917
+    body: str, key: str, relative: str, number: int, ident: str, report: Report
+) -> tuple[str, str | None]:
+    """Separate a trailing `; until: YYYY-MM-DD` or `; review: YYYY-MM-DD` from a marker body."""
+    found = _EXPIRY.search(body)
+    if found is None:
+        return body, None
+    if found.group("key") != key or not valid_date(found.group("date")):
+        report.add(
+            relative, "expiry-invalid", ident, f"line {number}: write `; {key}: <YYYY-MM-DD>`"
+        )
+        return body[: found.start()].strip(), None
+    return body[: found.start()].strip(), found.group("date")
 
 
 def parse_decision(  # noqa: PLR0913, PLR0917
     config: Config, relative: str, number: int, ident: str, body: str, report: Report
 ) -> dict[str, str]:
-    """`approver, YYYY-MM-DD, record`: the record is a URL or a repository file that must exist."""
+    """`approver, YYYY-MM-DD, record[; review: YYYY-MM-DD]`: the record is a URL or a file."""
+    body, review = _split_expiry(body, "review", relative, number, ident, report)
     parts = [part.strip() for part in body.split(",")]
     decision_fields = 3
     if len(parts) != decision_fields or not all(parts) or not _DATE.match(parts[1]):
@@ -296,7 +333,10 @@ def parse_decision(  # noqa: PLR0913, PLR0917
         report.add(
             relative, "decision-record-missing", ident, f"line {number}: no record at {record}"
         )
-    return {"approver": approver, "date": date, "record": record}
+    decided = {"approver": approver, "date": date, "record": record}
+    if review is not None:
+        decided["review"] = review
+    return decided
 
 
 def _ids(text: str) -> list[str]:
@@ -477,12 +517,20 @@ def load_evidence(config: Config, report: Report) -> None:
         )
 
 
-def load_lock(config: Config) -> dict[str, str] | None:
+@dataclass(frozen=True)
+class Lock:
+    """Committed digests of criterion texts and the day each pending criterion was first locked."""
+
+    criteria: dict[str, str] = field(default_factory=dict)
+    pending_since: dict[str, str] = field(default_factory=dict)
+
+
+def load_lock(config: Config) -> Lock | None:
     if not config.lock:
         return None
     path = config.root / config.lock
     if not path.is_file():
-        return {}
+        return Lock()
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except json.JSONDecodeError as error:
@@ -491,17 +539,30 @@ def load_lock(config: Config) -> dict[str, str] | None:
         not isinstance(data, dict)
         or data.get("version") != 1
         or not isinstance(data.get("criteria"), dict)
+        or not isinstance(data.get("pending_since", {}), dict)
     ):
         raise ConfigurationError(f'{config.lock} must be {{"version": 1, "criteria": {{...}}}}')
-    return {str(key): str(value) for key, value in data["criteria"].items()}
+    since = {str(key): str(value) for key, value in data.get("pending_since", {}).items()}
+    if not all(valid_date(value) for value in since.values()):
+        raise ConfigurationError(f"{config.lock} pending_since values must be YYYY-MM-DD dates")
+    return Lock({str(key): str(value) for key, value in data["criteria"].items()}, since)
 
 
-def write_lock(config: Config, report: Report) -> None:
+def write_lock(config: Config, report: Report, previous: Lock | None, today: dt.date) -> None:
+    """Record criterion digests; keep each pending criterion's first-locked day, else today."""
     assert config.lock  # noqa: S101
-    body = {
+    earlier = previous.pending_since if previous is not None else {}
+    body: dict[str, object] = {
         "version": 1,
         "criteria": {k: report.criteria[k].digest for k in sorted(report.criteria)},
     }
+    since = {
+        ident: earlier.get(ident, today.isoformat())
+        for ident in sorted(report.criteria)
+        if report.criteria[ident].pending is not None
+    }
+    if since:
+        body["pending_since"] = since
     (config.root / config.lock).write_text(json.dumps(body, indent=2) + "\n", encoding="utf-8")
 
 
@@ -531,7 +592,7 @@ def _check_links(report: Report) -> None:
             )
 
 
-def evaluate(config: Config, report: Report, lock: dict[str, str] | None) -> None:  # noqa: C901
+def evaluate(config: Config, report: Report, lock: Lock | None) -> None:  # noqa: C901
     linked = {link.id for link in report.links}
     _check_links(report)
     for check in report.checks.values():
@@ -556,7 +617,7 @@ def evaluate(config: Config, report: Report, lock: dict[str, str] | None) -> Non
         return
     assert config.lock  # noqa: S101
     for ident, criterion in report.criteria.items():
-        recorded = lock.get(ident)
+        recorded = lock.criteria.get(ident)
         if recorded is None:
             report.add(
                 config.lock,
@@ -572,13 +633,51 @@ def evaluate(config: Config, report: Report, lock: dict[str, str] | None) -> Non
                 f"line {criterion.line}: text under this id changed (renumbered or reworded); "
                 "make its tests follow, then run with --write-lock",
             )
-    for ident in sorted(set(lock) - set(report.criteria)):
+    for ident in sorted(set(lock.criteria) - set(report.criteria)):
         report.add(
             config.lock,
             "retired",
             ident,
             "criterion removed; drop its tests' links, then run with --write-lock",
         )
+
+
+def evaluate_expiry(config: Config, report: Report, lock: Lock | None, today: dt.date) -> list[str]:
+    """Report expired pending criteria and decisions due for review; return early warnings.
+
+    A pending criterion expires on its `until` date or `pending_max_days` after the lock first
+    recorded it. A decision expires only when it names a `review` date.
+    """
+    warnings = []
+    horizon = today + dt.timedelta(days=EXPIRY_WARNING_DAYS)
+    for ident, criterion in sorted(report.criteria.items()):
+        where = f"line {criterion.line}: "
+        expiry: dt.date | None = None
+        code, action = "", ""
+        if criterion.pending is not None:
+            if criterion.until is not None:
+                expiry = dt.date.fromisoformat(criterion.until)
+            elif lock is not None and ident in lock.pending_since:
+                since = dt.date.fromisoformat(lock.pending_since[ident])
+                expiry = since + dt.timedelta(days=config.pending_max_days)
+            elif lock is not None:
+                report.add(
+                    criterion.doc,
+                    "pending-unrecorded",
+                    ident,
+                    where + "pending criterion has no recorded start; run with --write-lock",
+                )
+            code, action = "pending-expired", "prove it, decide it, or set a new `until`"
+        elif criterion.decision is not None and "review" in criterion.decision:
+            expiry = dt.date.fromisoformat(criterion.decision["review"])
+            code, action = "decision-review-due", "review the decision and set a new `review`"
+        if expiry is None:
+            continue
+        if today > expiry:
+            report.add(criterion.doc, code, ident, where + f"expired {expiry}; {action}")
+        elif expiry <= horizon:
+            warnings.append(f"{ident} expires {expiry}: {action}")
+    return warnings
 
 
 def outcome_for(test: str, outcomes: dict[str, TestOutcome]) -> TestOutcome | None:
@@ -745,6 +844,7 @@ def read_config_values(root: Path, config_path: Path | None) -> dict[str, object
             "id_pattern",
             "lock",
             "evidence",
+            "pending_max_days",
         }
         if unknown:
             raise ConfigurationError(f"unknown criteria settings: {', '.join(sorted(unknown))}")
@@ -773,6 +873,9 @@ def build_config(root: Path, values: dict[str, object]) -> Config:
             and not isinstance(values[key], str)
         ):
             raise ConfigurationError(f"criteria setting {key} must be a string")
+    days = values.get("pending_max_days", DEFAULT_PENDING_MAX_DAYS)
+    if type(days) is not int or days < 1:
+        raise ConfigurationError("criteria setting pending_max_days must be a positive integer")
     return Config(root=root, **values)  # type: ignore[arg-type]
 
 
