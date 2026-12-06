@@ -178,6 +178,7 @@ def load_catalog(  # noqa: PLR0913 — the documented catalog loading interface.
         fingerprints.inputs,
         tuple(sorted({rel for item in declarations if (rel := _relative(item, root)) is not None})),
         active_criteria=active,
+        criteria_scan_clean=not report.findings,
         decided_criteria={
             key: criterion.decision
             for key, criterion in report.criteria.items()

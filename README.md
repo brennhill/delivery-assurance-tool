@@ -867,17 +867,27 @@ domain: [ordinary-order, zero-quantity]
 semantic:
   version: 1
   predicate: correct-result
-  predicate_digest: sha256:<approved executable predicate and control-oracle code digest>
+  predicate_digest: sha256:<approved executable predicate and control-oracle closure digest>
+  predicate_entrypoint: approved.oracles:correct_result
+  control_entrypoint: approved.oracles:correct_result_control
+  case_entrypoint: approved.oracles:ordinary_order_membership
   adapter: durable-order-observation
-  adapter_digest: sha256:<approved observation adapter code digest>
+  adapter_digest: sha256:<approved observation adapter closure digest>
+  adapter_entrypoint: approved.observations:read_order
   case: ordinary-order
+  case_definition_digest: sha256:<approved case-definition closure digest>
+  coverage: enumerated
   intervention: none
+  control_changes: []
   readback: true
 ```
 
 All cases and phases use the same atomic predicate identity and digest. Each
 negative uses the same domain case, adapter and predicate, with an independently
-approved distinct intervention identifier replacing `none`. `readback` is an
+approved distinct intervention identifier replacing `none`, and explicit
+`control_changes` allowing only necessary differences in input digest, deployment,
+component manifest or entity. Candidate, environment, phase, operation and case
+remain constant, with distinct run identities. `readback` is an
 explicitly reviewed applicability decision; set it true when the claim concerns
 persisted state. Temporal, relational, absence, preservation, failure/recovery and
 arbitrary application-specific properties can be expressed in normal executable
@@ -892,10 +902,31 @@ requirements:
   version: 1
   criteria: {orders.SC1: 'sha256:<criterion text digest>'}
   supersessions: {}
+  claims:
+    orders.SC1:
+      orders.create/deliver:
+        predicate: correct-result
+        predicate_digest: sha256:<approved predicate closure digest>
+        predicate_entrypoint: approved.oracles:correct_result
+        control_entrypoint: approved.oracles:correct_result_control
+        case_entrypoint: approved.oracles:ordinary_order_membership
+        cases:
+          ordinary-order:
+            definition_digest: sha256:<case definition digest>
+            coverage: enumerated
+          zero-quantity:
+            definition_digest: sha256:<other case definition digest>
+            coverage: enumerated
 ```
 
 Every known criterion digest must be accounted for and every active criterion
-must have clause coverage. A supersession requires a recorded decision matching
+must have independently approved atomic claim coverage, including its exact
+predicate entrypoint/version and explicit case definition digest/coverage.
+`semantic_claims(admission)` generates a review preview; generation grants no
+approval. An explicitly sampled population never yields a completed verdict;
+for an enumerated scope, the approved membership verifier checks the actual
+input/observation population and completeness. Review the semantic correspondence
+independently: an ID/link alone cannot establish entailment. A supersession requires a recorded decision matching
 the protected approval reference, an active replacement and a reason; expired
 review decisions or unresolved/pending requirements block semantic admission.
 A missing snapshot, unsupported proof or unenrolled clause is unproven rather
@@ -907,26 +938,36 @@ verification. Unadmitted compile previews are not approval; the protected
 requirements digest participates in the admitted leaf fingerprint.
 
 The protected controller must implement and version an `ObservationAuthority`
-(`outcomes/authoritative_observation/authoritative_observation_domain.py`):
+(`outcomes/authoritative_observation/authoritative_observation_service.py`):
 - `read`: decode the artifacts acquired by an independently trusted observation
   adapter, not native test report files. Obtain actual execution identity,
   deployment, artifact/components, input manifest, entity, correlation, operation
   and phase from the observed environment/actual operation and verify durable
   effects through a separate readback where applicable.
+- `verify_case`: verify actual case membership and observation-population completeness
+  against the exact measured case definition. Return exactly true only when the
+  reviewed finite case is exercised and the necessary observation is complete.
 - `evaluate`: run the independently approved ordinary executable atomic predicate
-  on the observed state and facts. Return exactly a boolean; errors/incomplete
+  on the observed state and facts. Return exactly a boolean, optionally wrapped
+  in `PredicateEvaluation` with a diagnostic explanation; errors or incomplete
   adapters remain unproven.
 - `verify_control`: independently check that the paired observation exercised the
   intended target perturbation on comparable inputs/conditions. Unrelated native
   assertion failure cannot establish a valid control.
 
-Resolve actual, immutable code and dependency closure digests, and approve the
-adapter/predicate independently of the implementation being tested. The
-controller's loaded code and acquisition paths must be trusted: matching digest
-labels alone cannot authenticate arbitrary program code or data. Supply an
+Resolve actual, immutable code, case definition and dependency closure digests,
+and approve them independently of the implementation being tested. Register
+`ApprovedCode(root, inputs)` for each adapter, predicate/control/membership
+implementation and case definition. The tool recomputes the existing
+`platform.digests.input_digest` closure hash before/after evaluation, checks callback
+source wrappers belong to that closure and matches exact module-qualified
+entrypoints. The controller must independently ensure loaded code, transitive
+dependencies, native executables, interpreter and acquisition path really are
+those approved immutable artifacts. Hashing files cannot certify arbitrary
+runtime behavior or trust a candidate-produced observation by itself. Supply an
 `ExecutionIdentity` in `ApprovedInput.execution` with the expected actual run,
 component and deployment identities, input digest, environment, phase, operation,
-entity, correlation, case, intervention and observation boundaries. Capture
+entity, correlation, case/definition digest, coverage, intervention and observation boundaries. Capture
 authoritative artifacts via that adapter; the controller may pass them as
 `authoritative_artifacts={"observation-readback": bytes}` to
 `issue_native_receipt` (names begin with `observation-`). They use the existing
@@ -943,8 +984,10 @@ approved predicate held for every required case in the *approved finite scope*,
 and each target-specific negative was valid and rejected; `contradicted` (`fail`)
 means a valid authoritative observation contradicted the predicate or accepted its
 target control; `unproven` (`incomplete`) covers missing, invalid, stale,
-unsupported or incomplete evidence. Reports include predicate/adapter digest,
-actual execution identity, observation time and evidence references. A valid
+unsupported or incomplete evidence. Reports include executable entrypoints and versions, actual execution identity,
+case coverage, observation time, receipt/artifact digest manifest, optional
+predicate explanation, matched-control identity differences and diagnostic
+reasons for missing/invalid observations. A valid
 contradiction survives missing sibling evidence. An affected-only phase can
 report proven individual clauses but never full phase completion. For full
 completion, supply fresh trusted phase resolvers via `complete(..., trusted={
@@ -955,9 +998,15 @@ This is a deliberately narrow claim, conditional on the independently approved
 oracle and trustworthy observation/acquisition path. It is **not** proof that
 arbitrary natural-language requirements are semantically correct, that a finite
 domain covers every possible execution, or that an unmodeled system behavior is
-true. Use protected runner isolation, actual artifact attestation, and the
-existing signature/in-toto decision transport when required by the controller;
-the library cannot establish those authorities by itself.
+true. Use protected runner isolation, actual artifact attestation and the
+existing signature/in-toto decision transport when required by the controller.
+The gate validates the content-addressed report and its digest and binds
+that digest in the existing signed decision statement. Verification of signed Outcome
+Contract decisions requires the expected decision, environment and policy/plan
+digest (`verify-decision --decision ... --environment ... --policy-digest ...`).
+A local fixture exercises the generic path, including a separate temporal event
+ordering property, but does not certify a real target deployment/controller.
+The library cannot establish those external authorities by itself.
 
 ### Where the controller API lives
 

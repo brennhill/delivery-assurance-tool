@@ -22,9 +22,25 @@ from delivery_assurance.outcomes.outcome_graph.outcome_graph_domain import (
     CompiledLeaf,
     compile_outcomes,
 )
+from delivery_assurance.platform.documents import FINGERPRINT, matches
 
 PHASE_STATUSES = ("pass", "fail", "incomplete")
 OBSERVED_OUTCOMES = ("pass", "fail")
+
+
+@dataclass(frozen=True)
+class ReceiptReference:
+    receipt_id: str
+    receipt_digest: str
+    run_id: str
+    artifacts: Mapping[str, str]
+
+
+@dataclass(frozen=True)
+class ObservationIssue:
+    proof: str
+    reason: str
+    receipt: str | None = None
 
 
 @dataclass(frozen=True)
@@ -44,6 +60,7 @@ class ObservedAssertion:
     evidence: str
     capabilities: tuple[str, ...] = ()
     semantic: SemanticResult | None = None
+    receipt: ReceiptReference | None = None
 
 
 @dataclass(frozen=True)
@@ -53,10 +70,23 @@ class PredicateReport:
     predicate_digest: str
     adapter: str
     adapter_digest: str
+    entrypoints: Mapping[str, str]
     identity: ExecutionIdentity
     satisfied: bool
     observed_at: str
     evidence: str
+    explanation: str
+    receipt: ReceiptReference
+
+
+@dataclass(frozen=True)
+class ControlReport:
+    proof: str
+    against: str
+    permitted_changes: tuple[str, ...]
+    actual_changes: tuple[str, ...]
+    matched: bool
+    reason: str
 
 
 @dataclass(frozen=True)
@@ -68,6 +98,8 @@ class ClauseReport:
     incomplete: tuple[str, ...]
     evidence: tuple[str, ...]
     predicates: tuple[PredicateReport, ...] = ()
+    controls: tuple[ControlReport, ...] = ()
+    issues: tuple[ObservationIssue, ...] = ()
 
     @property
     def verdict(self) -> str:
@@ -93,7 +125,9 @@ class ApprovedInput:
 
 
 class TrustedEvidence(Protocol):
-    def observe(self, leaf: CompiledLeaf, scope: PhaseScope) -> Sequence[ObservedAssertion]:
+    def observe(
+        self, leaf: CompiledLeaf, scope: PhaseScope
+    ) -> Sequence[ObservedAssertion | ObservationIssue]:
         """Return independently attested observations, including proof/input integrity."""
         ...
 
@@ -130,6 +164,7 @@ class _ClauseCheck:
     contradictions: list[str] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
     predicates: list[PredicateReport] = field(default_factory=list)
+    control_reports: list[ControlReport] = field(default_factory=list)
 
     def _matches(self, row: ObservedAssertion, proof: str) -> bool:
         expected = self.admission.proofs[proof]
@@ -165,9 +200,22 @@ class _ClauseCheck:
         ):
             self.incomplete.append(f"{label}: no verified authoritative predicate")
             return None
+        if (
+            row.receipt is None
+            or row.receipt.run_id != semantic.identity.run_id
+            or not row.receipt.artifacts
+            or not matches(FINGERPRINT, row.receipt.receipt_digest)
+            or not all(matches(FINGERPRINT, value) for value in row.receipt.artifacts.values())
+        ):
+            self.incomplete.append(f"{label}: missing authoritative receipt manifest")
+            return None
         if set(semantic.identity.boundaries) != set(row.boundaries):
             self.incomplete.append(f"{label}: authoritative boundary mismatch")
             return None
+        if semantic.identity.coverage != "enumerated":
+            self.incomplete.append(
+                f"{label}: sampled evidence does not establish complete case coverage"
+            )
         self.evidence.append(row.evidence)
         self.predicates.append(
             PredicateReport(
@@ -176,10 +224,21 @@ class _ClauseCheck:
                 semantic.predicate_digest,
                 semantic.adapter,
                 semantic.adapter_digest,
+                {
+                    key: definition[key]
+                    for key in (
+                        "adapter_entrypoint",
+                        "predicate_entrypoint",
+                        "case_entrypoint",
+                        "control_entrypoint",
+                    )
+                },
                 semantic.identity,
                 semantic.satisfied,
                 semantic.observation.observed_at.isoformat(),
                 row.evidence,
+                semantic.explanation,
+                row.receipt,
             )
         )
         return row
@@ -193,6 +252,8 @@ class _ClauseCheck:
             and identity.operation == self.operation
             and identity.case == definition["case"]
             and identity.intervention == definition["intervention"]
+            and identity.case_definition_digest == definition["case_definition_digest"]
+            and identity.coverage == definition["coverage"]
             and result.predicate == definition["predicate"]
             and result.predicate_digest == definition["predicate_digest"]
             and result.adapter == definition["adapter"]
@@ -245,12 +306,42 @@ class _ClauseCheck:
             self.incomplete.append(f"{proof}/{assertion}: missing control predicate")
             return
         negative, positive = row.semantic, paired.semantic
+        allowed = tuple(self.admission.proofs[proof]["semantic"]["control_changes"])
+        a, b = positive.identity, negative.identity
+        changes = tuple(
+            field
+            for field in ("candidate_components", "deployment", "entity", "input_digest")
+            if getattr(a, field) != getattr(b, field)
+        )
+        common = (
+            a.candidate == b.candidate
+            and a.environment == b.environment
+            and a.phase == b.phase
+            and a.operation == b.operation
+            and a.case == b.case
+            and a.case_definition_digest == b.case_definition_digest
+            and a.boundaries == b.boundaries
+            and a.run_id != b.run_id
+            and set(changes) <= set(allowed)
+        )
         try:
-            matched = positive.verify_control(positive.observation, negative.observation)
+            matched = (
+                common
+                and positive.verify_control(positive.observation, negative.observation) is True
+            )
+            reason = (
+                "target intervention matched"
+                if matched
+                else "unmatched observed target intervention"
+            )
         except Exception:  # noqa: BLE001 — application-owned callback failure means incomplete.
             matched = False
-        if matched is not True:
-            self.incomplete.append(f"{proof}/{assertion}: unmatched observed target intervention")
+            reason = "target control verifier did not complete"
+        self.control_reports.append(
+            ControlReport(proof, paired.proof, allowed, changes, matched, reason)
+        )
+        if not matched:
+            self.incomplete.append(f"{proof}/{assertion}: {reason}")
         elif negative.satisfied:
             self.contradictions.append(f"{proof}/{assertion}: target counterexample accepted")
         elif row.outcome != "fail":
@@ -264,7 +355,7 @@ def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller int
     phase: str,
     candidate: str,
     environment: str,
-    observations: Iterable[ObservedAssertion],
+    observations: Iterable[object],
 ) -> ClauseReport:
     """Evaluate attested observations; authentication belongs to the protected caller.
 
@@ -281,15 +372,27 @@ def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller int
         if admission.proofs[item["proof"]]["decision"] == phase
     ]
     indexed: dict[tuple[str, str], list[ObservedAssertion]] = {}
+    issues = []
     for observed in observations:
-        indexed.setdefault((observed.proof, observed.assertion), []).append(observed)
+        if isinstance(observed, ObservationIssue):
+            issues.append(observed)
+        elif isinstance(observed, ObservedAssertion):
+            indexed.setdefault((observed.proof, observed.assertion), []).append(observed)
+        else:
+            issues.append(ObservationIssue(operation, "invalid typed observation result"))
     check = _ClauseCheck(admission, phase, operation, candidate, environment, indexed)
+    check.incomplete.extend(f"{issue.proof}: {issue.reason}" for issue in issues)
     if admission.missing_selectors:
         check.incomplete.append("unresolved native definitions")
-    if not admission.semantic_coverage or "domain" not in clause:
+    if (
+        not admission.semantic_coverage
+        or not matches(FINGERPRINT, admission.requirements_digest)
+        or "domain" not in clause
+    ):
         check.incomplete.append("complete approved predicate domain not established")
-    valid = check.positives(positives)
-    check.controls(controls, valid)
+    else:
+        valid = check.positives(positives)
+        check.controls(controls, valid)
     status = "fail" if check.contradictions else "incomplete" if check.incomplete else "pass"
     return ClauseReport(
         operation,
@@ -299,6 +402,8 @@ def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller int
         tuple(check.incomplete),
         tuple(sorted(set(check.evidence))),
         tuple(check.predicates),
+        tuple(check.control_reports),
+        tuple(issues),
     )
 
 
@@ -306,6 +411,10 @@ def evaluate_leaf(
     admission: Admission, leaf: CompiledLeaf, scope: PhaseScope, trusted: TrustedEvidence
 ) -> ClauseReport:
     """Evaluate one compiled leaf in ``scope`` from the trusted adapter's observations."""
+    try:
+        observations = trusted.observe(leaf, scope)
+    except Exception:  # noqa: BLE001 — an incomplete external adapter cannot establish truth.
+        observations = (ObservationIssue(leaf.id, "trusted observation adapter did not complete"),)
     return evaluate_clause(
         admission,
         leaf.operation,
@@ -313,7 +422,7 @@ def evaluate_leaf(
         scope.decision,
         scope.candidate,
         scope.environment,
-        trusted.observe(leaf, scope),
+        observations,
     )
 
 

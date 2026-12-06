@@ -12,7 +12,7 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from delivery_assurance.outcomes.contract.contract_domain import Admission
+from delivery_assurance.outcomes.contract.contract_domain import Admission, approved_native_oracle
 from delivery_assurance.outcomes.native_receipt.gateways.native_pytest_case import (
     run_native_case,
 )
@@ -92,14 +92,7 @@ def assertion_definition(admission: Admission, name: str, checkout: Path) -> str
         for file in proof["definition_files"]
     }
     require(files == admission.proof_inputs[name], "native oracle files changed after admission")
-    return outcome_digest(
-        {
-            "selector": proof["selector"].split("[", 1)[0],
-            "assertion": proof["assertions"][0],
-            "files": files,
-        },
-        "native-assertion",
-    )
+    return approved_native_oracle(admission, name)
 
 
 def _write_once(path: Path, payload: bytes) -> None:

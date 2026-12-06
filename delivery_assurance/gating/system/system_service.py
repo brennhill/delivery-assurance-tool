@@ -489,7 +489,12 @@ def _systems_record(
         policy_digest=plan_digest,
         environment=request.environment,
         evaluations=tuple(
-            AttestedEvaluation(f"{name}/{item['id']}", item["result"], item["fingerprint"])
+            AttestedEvaluation(
+                f"{name}/{item['id']}",
+                item["result"],
+                item["fingerprint"],
+                item.get("evidence_digest"),
+            )
             for name, summary in summaries.items()
             for item in summary["evaluations"]
         ),

@@ -12,10 +12,11 @@ from datetime import datetime
 from delivery_assurance.outcomes.outcome_declaration.outcome_declaration_domain import (
     Declaration,
     ident,
+    prose,
     require,
     versioned,
 )
-from delivery_assurance.platform.documents import FINGERPRINT, GateError, matches
+from delivery_assurance.platform.documents import FINGERPRINT, matches
 
 
 def semantic_definition(raw: object) -> Declaration:
@@ -30,14 +31,39 @@ def semantic_definition(raw: object) -> Declaration:
             "case",
             "intervention",
             "readback",
+            "case_definition_digest",
+            "coverage",
+            "control_changes",
+            "predicate_entrypoint",
+            "adapter_entrypoint",
+            "control_entrypoint",
+            "case_entrypoint",
         ),
     )
     for key in ("predicate", "adapter", "case", "intervention"):
         ident(row[key])
-    for key in ("predicate_digest", "adapter_digest"):
+    for key in ("predicate_digest", "adapter_digest", "case_definition_digest"):
         require(matches(FINGERPRINT, row[key]), f"invalid semantic {key}")
+    for key in (
+        "predicate_entrypoint",
+        "adapter_entrypoint",
+        "control_entrypoint",
+        "case_entrypoint",
+    ):
+        prose(row[key])
     require(type(row["readback"]) is bool, "readback applicability must be approved")
-    return row
+    require(row["coverage"] in {"enumerated", "sampled"}, "unknown case coverage")
+    changes = row["control_changes"]
+    require(
+        isinstance(changes, list) and all(isinstance(change, str) for change in changes),
+        "invalid approved control scope changes",
+    )
+    require(
+        set(changes) <= {"input_digest", "deployment", "candidate_components", "entity"}
+        and len(set(changes)) == len(changes),
+        "unknown or duplicate approved control scope change",
+    )
+    return {**row, "control_changes": sorted(changes)}
 
 
 @dataclass(frozen=True)
@@ -56,6 +82,8 @@ class ExecutionIdentity:
     correlation: str
     case: str
     intervention: str
+    case_definition_digest: str
+    coverage: str
     boundaries: tuple[str, ...]
 
 
@@ -88,81 +116,18 @@ class SemanticResult:
     satisfied: bool
     observation: DurableObservation
     verify_control: Callable[[DurableObservation, DurableObservation], bool]
+    explanation: str = ""
 
 
-ObservationReader = Callable[[Mapping[str, str]], DurableObservation]
-Predicate = Callable[[DurableObservation], bool]
+ObservationReader = Callable[[Mapping[str, str]], object]
 
 
 @dataclass(frozen=True)
-class ObservationAuthority:
-    """One independently approved version of an actual observation adapter and oracle."""
+class PredicateEvaluation:
+    """Optional explanation chosen by the oracle; never replaces its boolean."""
 
-    adapter: str
-    adapter_digest: str
-    predicate: str
-    predicate_digest: str
-    read: ObservationReader
-    evaluate: Predicate
-    verify_control: Callable[[DurableObservation, DurableObservation], bool]
+    satisfied: bool
+    explanation: str = ""
 
-    def verify(
-        self, definition: Declaration, expected: ExecutionIdentity, artifacts: Mapping[str, str]
-    ) -> SemanticResult:
-        """Re-observe authoritative evidence and evaluate the exact registered predicate."""
-        require(
-            definition["adapter"] == self.adapter
-            and definition["adapter_digest"] == self.adapter_digest
-            and definition["predicate"] == self.predicate
-            and definition["predicate_digest"] == self.predicate_digest,
-            "unapproved observation adapter or predicate",
-        )
-        require(
-            expected.case == definition["case"]
-            and expected.intervention == definition["intervention"],
-            "unapproved case or intervention",
-        )
-        require(bool(artifacts), "missing authoritative observation artifacts")
-        require(
-            all(
-                (
-                    expected.run_id,
-                    expected.deployment,
-                    expected.operation,
-                    expected.entity,
-                    expected.correlation,
-                    expected.candidate_components,
-                )
-            ),
-            "incomplete execution identity",
-        )
-        require(
-            matches(FINGERPRINT, expected.deployment)
-            and matches(FINGERPRINT, expected.input_digest),
-            "deployment and actual inputs require immutable content digests",
-        )
-        try:
-            observation = self.read(artifacts)
-        except Exception as error:  # Application-owned reader must fail closed.
-            raise GateError("authoritative reader did not complete") from error
-        require(observation.identity == expected, "actual observation scope mismatch")
-        require(observation.completed is True, "actual execution incomplete")
-        require(
-            not definition["readback"] or observation.persisted is True,
-            "persisted readback incomplete",
-        )
-        try:
-            satisfied = self.evaluate(observation)
-        except Exception as error:  # Application-owned predicate must fail closed.
-            raise GateError("authoritative predicate did not complete") from error
-        require(type(satisfied) is bool, "predicate has no exact boolean result")
-        return SemanticResult(
-            observation.identity,
-            self.predicate,
-            self.predicate_digest,
-            self.adapter,
-            self.adapter_digest,
-            satisfied,
-            observation,
-            self.verify_control,
-        )
+
+Predicate = Callable[[DurableObservation], bool | PredicateEvaluation]

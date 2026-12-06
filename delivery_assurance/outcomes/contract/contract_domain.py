@@ -81,6 +81,7 @@ class Admission:
     active_criteria: frozenset[str] = frozenset()
     decided_criteria: dict[str, dict[str, str]] = field(default_factory=dict)
     semantic_coverage: bool = False
+    criteria_scan_clean: bool = True
     requirements_digest: str | None = None
 
 
@@ -233,6 +234,15 @@ def proof_definition(value: object, profile: Declaration) -> Declaration:
     if "semantic" in proof:
         result["semantic"] = semantic_definition(proof["semantic"])
         require(
+            bool(result.get("requires")),
+            "semantic proof lacks independently replayable execution capability",
+        )
+        if proof["adapter"] == "native-test-v1":
+            require(
+                "native-test-result-v1" in result["requires"],
+                "semantic native proof lacks native capability",
+            )
+        require(
             len(result["assertions"]) == 1, "semantic proof must bind exactly one atomic predicate"
         )
     require(proof["mode"] in {"positive", "negative-control"}, "unknown proof mode")
@@ -353,7 +363,8 @@ def _negative_bindings(
 def _semantic_domain(clause: Declaration, scope: ContractScope) -> None:
     """Every approved finite case needs an atomic predicate and paired target intervention."""
     domain = set(identifiers(clause["domain"]))
-    predicates: set[tuple[str, str]] = set()
+    predicates: set[tuple[str, ...]] = set()
+    approved_cases: dict[str, tuple[str, str]] = {}
     for rows in clause["proofs"].values():
         semantics = [
             scope.proofs[row["proof"]]["semantic"]
@@ -364,9 +375,27 @@ def _semantic_domain(clause: Declaration, scope: ContractScope) -> None:
         cases = [row["case"] for row in semantics]
         require(set(cases) == domain and len(cases) == len(domain), "incomplete finite domain")
         require(
-            all(row["intervention"] == "none" for row in semantics), "positive has intervention"
+            all(row["intervention"] == "none" and not row["control_changes"] for row in semantics),
+            "positive has intervention",
         )
-        predicates.update((row["predicate"], row["predicate_digest"]) for row in semantics)
+        cases_in_phase = {
+            row["case"]: (row["case_definition_digest"], row["coverage"]) for row in semantics
+        }
+        require(
+            not approved_cases or approved_cases == cases_in_phase,
+            "case definitions or coverage differ across phases",
+        )
+        approved_cases = cases_in_phase
+        predicates.update(
+            (
+                row["predicate"],
+                row["predicate_digest"],
+                row["predicate_entrypoint"],
+                row["control_entrypoint"],
+                row["case_entrypoint"],
+            )
+            for row in semantics
+        )
     require(len(predicates) == 1, "clause must use one atomic predicate across cases and phases")
     for row in clause["negative"]:
         good = scope.proofs[row["against"]]["semantic"]
@@ -374,7 +403,11 @@ def _semantic_domain(clause: Declaration, scope: ContractScope) -> None:
         require(
             bad is not None
             and bad["intervention"] != "none"
-            and all(bad[key] == good[key] for key in good if key != "intervention"),
+            and all(
+                bad[key] == good[key]
+                for key in good
+                if key not in {"intervention", "control_changes"}
+            ),
             "control is not the same target predicate and domain case",
         )
 
@@ -520,9 +553,38 @@ def _check_async_inventory(admission: Admission, inventory: Declaration) -> None
     )
 
 
+def semantic_claims(admission: Admission) -> Declaration:
+    """Exact proposed atomic criterion-to-claim/case inventory for independent approval."""
+    claims: Declaration = {}
+    for operation, contract in admission.operations.items():
+        for clause in contract["clauses"]:
+            if "domain" not in clause:
+                continue
+            first = clause["proofs"][admission.phases[0]]
+            definitions = [admission.proofs[row["proof"]]["semantic"] for row in first]
+            descriptor = {
+                "predicate": definitions[0]["predicate"],
+                "predicate_digest": definitions[0]["predicate_digest"],
+                "predicate_entrypoint": definitions[0]["predicate_entrypoint"],
+                "control_entrypoint": definitions[0]["control_entrypoint"],
+                "case_entrypoint": definitions[0]["case_entrypoint"],
+                "cases": {
+                    row["case"]: {
+                        "definition_digest": row["case_definition_digest"],
+                        "coverage": row["coverage"],
+                    }
+                    for row in definitions
+                },
+            }
+            for criterion in clause["criteria"]:
+                claims.setdefault(criterion, {})[f"{operation}/{clause['id']}"] = descriptor
+    return claims
+
+
 def _require_semantic_coverage(admission: Admission, raw: object) -> None:
     """Protected requirements snapshot must cover every known requirement, including history."""
-    requirements = versioned(raw, ("criteria", "supersessions"))
+    require(admission.criteria_scan_clean, "criteria scan incomplete or invalid")
+    requirements = versioned(raw, ("criteria", "supersessions", "claims"))
     require(
         requirements["criteria"] == admission.criterion_digests, "requirements snapshot differs"
     )
@@ -535,6 +597,10 @@ def _require_semantic_coverage(admission: Admission, raw: object) -> None:
         for criterion in clause["criteria"]
     }
     require(covered == admission.active_criteria, "incomplete active criteria coverage")
+    require(
+        requirements["claims"] == semantic_claims(admission),
+        "approved atomic claim or finite case inventory differs",
+    )
     require(
         set(supersessions) == set(admission.criterion_digests) - covered
         and set(supersessions) <= admission.decided_criteria.keys(),
@@ -596,7 +662,22 @@ def admit(
             semantic_coverage=True,
             requirements_digest=outcome_digest(approved["requirements"], "requirements"),
         )
+    if admission.semantic_coverage or admission.requirements_digest is not None:
+        return replace(admission, semantic_coverage=False, requirements_digest=None)
     return admission
+
+
+def approved_native_oracle(admission: Admission, name: str) -> str:
+    """Derive the exact paired native case oracle identity from the admitted files."""
+    proof = admission.proofs[name]
+    return outcome_digest(
+        {
+            "selector": proof["selector"].split("[", 1)[0],
+            "assertion": proof["assertions"][0],
+            "files": admission.proof_inputs[name],
+        },
+        "native-assertion",
+    )
 
 
 def plan_jobs(

@@ -81,6 +81,51 @@ class CheckTests(unittest.TestCase):
                 self.assertEqual(verdict.status, 2)
                 self.assertIn("exit_status", verdict.message)
 
+    def test_outcome_statement_requires_exact_environment_policy_and_evidence_digest(self):
+        record = DecisionRecord(
+            "merge",
+            CANDIDATE,
+            0,
+            "test-version",
+            FINGERPRINT,
+            ENVIRONMENT,
+            (AttestedEvaluation("OUTEVAL-ORDER", "pass", FINGERPRINT, CANDIDATE),),
+        )
+        statement = decision_statement(record, None)
+        self.assertEqual(check_decision_statement(statement, CANDIDATE, "merge").status, 2)
+        self.assertEqual(
+            check_decision_statement(
+                statement, CANDIDATE, "merge", environment="other", policy_digest=FINGERPRINT
+            ).status,
+            2,
+        )
+        self.assertEqual(
+            check_decision_statement(
+                statement, CANDIDATE, "merge", environment=ENVIRONMENT, policy_digest=CANDIDATE
+            ).status,
+            2,
+        )
+        self.assertEqual(
+            check_decision_statement(
+                statement, CANDIDATE, "merge", environment=ENVIRONMENT, policy_digest=FINGERPRINT
+            ).status,
+            0,
+        )
+        statement["predicate"]["evaluations"][0].pop("evidence_digest")
+        self.assertEqual(
+            check_decision_statement(
+                statement, CANDIDATE, "merge", environment=ENVIRONMENT, policy_digest=FINGERPRINT
+            ).status,
+            2,
+        )
+        statement["predicate"]["exit_status"] = 2
+        self.assertEqual(
+            check_decision_statement(
+                statement, CANDIDATE, "merge", environment=ENVIRONMENT, policy_digest=FINGERPRINT
+            ).status,
+            2,
+        )
+
     def test_statement_shape_subject_candidate_and_decision(self):
         valid = statement_for()
         wrong_type = {**valid, "_type": "https://in-toto.io/Statement/v0.1"}
