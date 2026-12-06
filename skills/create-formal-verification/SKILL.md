@@ -6,6 +6,10 @@ license: Apache-2.0
 
 # Create formal verification
 
+For a new design, create and challenge the model before implementing the behavior. Derive tests
+from consequential traces and write them before the fix or feature. For an existing path, run the
+real-boundary check against the current code first.
+
 1. Start with one guarantee whose failure depends on concurrency, retries, crashes, or another ordering of state changes. Follow the [onboarding skill](../onboard-subsystem-assurance/SKILL.md) for owner decisions and enforcement approval.
 2. Identify the real entry point, owning operations, transaction boundaries, and source of truth. Model the relevant actions and invariant in TLA+. Record finite bounds, assumptions, fairness when applicable, and omissions. Map each model action to the implementation and document the revision reviewed.
 3. Run `delivery-assurance tlc` on the model. Temporarily remove a guard and require a counterexample that violates the named invariant. Restore the guard and rerun. Describe the sequence as caller actions and visible outcomes.
