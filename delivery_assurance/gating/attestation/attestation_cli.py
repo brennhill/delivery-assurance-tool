@@ -27,6 +27,14 @@ def attestation_cli_main(argv: list[str]) -> int:
         "--candidate", required=True, type=nonblank, help="candidate the decision must cover"
     )
     parser.add_argument("--decision", type=nonblank, help="decision name the statement must name")
+    parser.add_argument(
+        "--environment", type=nonblank, help="expected environment (required for outcome decisions)"
+    )
+    parser.add_argument(
+        "--policy-digest",
+        type=nonblank,
+        help="expected policy or system plan digest (required for outcome decisions)",
+    )
     args = parser.parse_args(argv)
     verdict = verify_decision(
         DecisionVerification(
@@ -35,6 +43,8 @@ def attestation_cli_main(argv: list[str]) -> int:
             signer=SignerIdentity(args.identity, args.issuer),
             candidate=args.candidate,
             decision=args.decision,
+            environment=args.environment,
+            policy_digest=args.policy_digest,
         ),
         statement_verifier(),
     )

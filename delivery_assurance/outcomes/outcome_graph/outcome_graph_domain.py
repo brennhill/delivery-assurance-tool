@@ -52,6 +52,11 @@ def _leaf(
                 for criterion in clause["criteria"]
             },
             "profile": admission.profile_digest,
+            **(
+                {"requirements": admission.requirements_digest}
+                if admission.requirements_digest
+                else {}
+            ),
         },
         "leaf",
     )

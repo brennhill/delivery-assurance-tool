@@ -25,6 +25,7 @@ class EvaluationRecord:
     verification: object = None
     sensitivity: dict[str, str] | None = None
     """Each declared fault's status: ``detected`` or why its receipt does not count."""
+    evidence_digest: str | None = None
 
 
 def decision_result(status: int) -> str:
@@ -97,4 +98,8 @@ def write_summary(directory: Path, summary: dict[str, Any]) -> None:
 
 
 def records_as_json(records: list[EvaluationRecord]) -> list[dict[str, object]]:
-    return [asdict(record) for record in records]
+    rows = [asdict(record) for record in records]
+    for row in rows:
+        if row["evidence_digest"] is None:
+            del row["evidence_digest"]
+    return rows

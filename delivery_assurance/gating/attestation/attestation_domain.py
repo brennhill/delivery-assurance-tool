@@ -22,6 +22,7 @@ class AttestedEvaluation:
     id: str
     status: str
     fingerprint: str
+    evidence_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,7 +68,12 @@ def decision_statement(record: DecisionRecord, summary_sha256: str | None) -> di
         "policy_digest": record.policy_digest,
         "environment": record.environment,
         "evaluations": [
-            {"id": item.id, "status": item.status, "fingerprint": item.fingerprint}
+            {
+                "id": item.id,
+                "status": item.status,
+                "fingerprint": item.fingerprint,
+                **({"evidence_digest": item.evidence_digest} if item.evidence_digest else {}),
+            }
             for item in sorted(record.evaluations, key=lambda item: item.id)
         ],
     }
@@ -97,7 +103,12 @@ def _subject_problem(statement: dict[str, Any], candidate: str) -> str | None:
 
 
 def check_decision_statement(
-    statement: object, candidate: str, decision: str | None
+    statement: object,
+    candidate: str,
+    decision: str | None,
+    *,
+    environment: str | None = None,
+    policy_digest: str | None = None,
 ) -> DecisionVerdict:
     """Check a verified statement against the expected candidate and decision.
 
@@ -119,9 +130,69 @@ def check_decision_statement(
         problem = f"the statement attests decision {predicate.get('decision')!r}, not {decision!r}"
     if problem is not None:
         return DecisionVerdict(INCOMPLETE, problem)
+    return _scoped_decision_verdict(predicate, decision, environment, policy_digest)
+
+
+def _outcome_rows(predicate: dict[str, Any]) -> list[dict[str, Any]]:
+    evaluations = predicate.get("evaluations")
+    if not isinstance(evaluations, list):
+        return []
+    return [
+        row
+        for row in evaluations
+        if isinstance(row, dict)
+        and isinstance(row.get("id"), str)
+        and row["id"].split("/")[-1].startswith("OUTEVAL-")
+    ]
+
+
+def _expected_scope_problem(
+    predicate: dict[str, Any],
+    decision: str | None,
+    environment: str | None,
+    policy_digest: str | None,
+    *,
+    outcomes: bool,
+) -> str | None:
+    if outcomes and (decision is None or environment is None or policy_digest is None):
+        return "outcome decisions require expected decision, environment and policy digest"
+    if environment is not None and predicate.get("environment") != environment:
+        return "signed decision environment differs"
+    if policy_digest is not None and (
+        not matches(FINGERPRINT, policy_digest) or predicate.get("policy_digest") != policy_digest
+    ):
+        return "signed decision policy differs"
+    return None
+
+
+def _scoped_decision_verdict(
+    predicate: dict[str, Any],
+    decision: str | None,
+    environment: str | None,
+    policy_digest: str | None,
+) -> DecisionVerdict:
+    outcome_rows = _outcome_rows(predicate)
+    problem = _expected_scope_problem(
+        predicate, decision, environment, policy_digest, outcomes=bool(outcome_rows)
+    )
+    if problem is not None:
+        return DecisionVerdict(INCOMPLETE, problem)
     exit_status = predicate.get("exit_status")
     if type(exit_status) is not int or exit_status not in (0, CONTRADICTION, INCOMPLETE):
         return DecisionVerdict(INCOMPLETE, "the statement's exit_status is not 0, 1 or 2")
+    if (
+        not exit_status
+        and outcome_rows
+        and any(
+            row.get("status") != "pass" or not matches(FINGERPRINT, row.get("evidence_digest"))
+            for row in outcome_rows
+        )
+    ):
+        return DecisionVerdict(
+            INCOMPLETE, "passing outcome statement lacks exact authoritative report digest"
+        )
+    if exit_status == INCOMPLETE and outcome_rows:
+        return DecisionVerdict(INCOMPLETE, "signed outcome decision was unproven")
     if exit_status:
         return DecisionVerdict(
             CONTRADICTION, f"the signed decision did not pass (exit_status {exit_status})"

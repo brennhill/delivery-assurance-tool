@@ -98,7 +98,16 @@ def test_order(order):
                 lambda: datetime.now(timezone.utc),
                 capability_validators={CAPABILITY: verify_native_capability},
             )
-            self.assertEqual(verify_phase(admission, scope, resolver).status, expected)
+            from delivery_assurance.outcomes.outcome_graph.outcome_graph_domain import (
+                compile_outcomes,
+            )
+
+            (leaf,) = compile_outcomes(admission, scope.decision)
+            actual = {row.proof: row.outcome for row in resolver.observe(leaf, scope)}
+            self.assertEqual(
+                actual, {"merge": "pass", "merge-bad": "fail" if expected == "pass" else "pass"}
+            )
+            self.assertEqual(verify_phase(admission, scope, resolver).verdict, "unproven")
             resolver = ProtectedFileEvidence(
                 admission,
                 store,

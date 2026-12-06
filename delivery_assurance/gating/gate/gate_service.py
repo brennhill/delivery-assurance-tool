@@ -43,6 +43,8 @@ from delivery_assurance.gating.summary.summary_service import (
     records_as_json,
     write_summary,
 )
+from delivery_assurance.outcomes.outcome_graph.outcome_graph_domain import LEAF_PREFIX
+from delivery_assurance.outcomes.phase_evidence.phase_evidence_service import clause_report_problem
 from delivery_assurance.platform.digests import file_digest
 from delivery_assurance.platform.documents import (
     CONTRADICTION,
@@ -249,6 +251,14 @@ def check_evaluation(
     if problem is None:
         (score,) = scores
         problem = _score_problem(score, result.get("outcome"))
+    ident = result.get("id")
+    if (
+        problem is None
+        and isinstance(ident, str)
+        and ident.startswith(LEAF_PREFIX)
+        and evidence is not None
+    ):
+        problem = clause_report_problem(result, evidence)
     if problem is not None:
         return INCOMPLETE, problem, evidence
     if result.get("outcome") == "fail":
@@ -389,6 +399,9 @@ def verify_gate(
         diagnostics.extend(Diagnostic(ident, INCOMPLETE, gap, log) for gap in gaps)
         if gaps:
             status = status or INCOMPLETE
+        report_digest = (
+            single.get("evidence_digest") if single and ident.startswith(LEAF_PREFIX) else None
+        )
         records.append(
             EvaluationRecord(
                 ident,
@@ -399,6 +412,7 @@ def verify_gate(
                 requirement.property_ref,
                 requirement.verification,
                 faults,
+                evidence_digest=report_digest if isinstance(report_digest, str) else None,
             )
         )
     return _summarize(request, GateResult(diagnostics, run_dir, tuple(records)), signer)
@@ -448,7 +462,9 @@ def _decision_record(summary: dict[str, Any], status: int) -> DecisionRecord:
         policy_digest=summary["policy_digest"],
         environment=summary["environment"],
         evaluations=tuple(
-            AttestedEvaluation(item["id"], item["result"], item["fingerprint"])
+            AttestedEvaluation(
+                item["id"], item["result"], item["fingerprint"], item.get("evidence_digest")
+            )
             for item in summary["evaluations"]
         ),
     )

@@ -58,6 +58,8 @@ class DecisionVerification:
     signer: SignerIdentity
     candidate: str
     decision: str | None = None
+    environment: str | None = None
+    policy_digest: str | None = None
 
 
 def verify_decision(request: DecisionVerification, verifier: StatementVerifier) -> DecisionVerdict:
@@ -71,4 +73,10 @@ def verify_decision(request: DecisionVerification, verifier: StatementVerifier) 
         )
     except GateError as error:
         return DecisionVerdict(INCOMPLETE, str(error))
-    return check_decision_statement(statement, request.candidate, request.decision)
+    return check_decision_statement(
+        statement,
+        request.candidate,
+        request.decision,
+        environment=request.environment,
+        policy_digest=request.policy_digest,
+    )

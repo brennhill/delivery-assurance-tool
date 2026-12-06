@@ -279,7 +279,7 @@ class ResourceTests(OutcomeTests):
                 "environment",
                 observations,
             )
-            self.assertEqual(result.status, "pass", clause)
+            self.assertEqual(result.verdict, "unproven", clause)
             bad = next(row for row in observations if row.outcome == "fail")
             # A genuine missing observation is incomplete, never a passed limit.
             complete = tuple(row for row in observations if row is not bad)

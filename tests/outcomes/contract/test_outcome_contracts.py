@@ -17,7 +17,9 @@ class ContractTests(OutcomeTests):
             set(plan_jobs(admission, "merge", "candidate", "environment")["jobs"]),
             {"merge", "merge-bad"},
         )
-        self.assertEqual(self.evaluate(admission, self.observations(admission)).status, "pass")
+        self.assertEqual(
+            self.evaluate(admission, self.observations(admission)).status, "incomplete"
+        )
 
     def test_missing_control_and_coverage_rejected(self):
         self.contract["clauses"][0]["negative"].pop()
@@ -114,7 +116,7 @@ class ContractTests(OutcomeTests):
                     for row in (good, bad)
                 ),
             ).status,
-            "pass",
+            "incomplete",
         )
         profile["obligations"]["no-partial"]["boundary"] = "persistence"
         changed = self.admit(approved_profile=profile)
