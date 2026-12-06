@@ -268,6 +268,52 @@ proof dependencies, definition files and operation anchors. The controller can u
 full-inventory completion; pre-release/full decision aggregation requires the fully
 admitted inventory. Changes to catalog/contract/proof declarations select all owners.
 
+### Business completion enforcement
+
+An independently approved profile may specify `completion_required: true`. Each significant
+operation then adds the following to its existing contract (illustrative identifiers):
+
+```yaml
+enforcement:
+  version: 1
+  terminal:
+    success: ["src/orders.py#complete"]
+    incomplete: ["src/orders.py#retain_and_retry"]
+    predicate: "src/orders.py#validate_completion"
+    publisher: "src/orders.py#publish"
+    witness: "src/orders.py#_VerifiedCompletion"
+    writes: ["src/orders.py#commit_complete"]
+    boundary: read
+    clauses:
+      outcome: complete
+      partial: partial
+      failure: failure
+      recovery: recovery
+      preservation: preserve
+      cancelled: cancelled
+      superseded: superseded
+```
+
+These clause IDs must refer to the respective existing kinds (cancelled and superseded are
+distinct failure clauses; operations that cannot be cancelled/superseded prove no such
+terminal escape). All completion-effect write APIs are listed under writes. All positive and control
+bindings observe the declared terminal boundary and require the verified native-test capability;
+controls use parameter variants of the same native oracle. An atomic operation's partial
+clause can prove that partial writes cannot escape. The protected profile cannot waive
+completion by a candidate-selected disposition. Other enforcement mechanisms remain outside
+this schema until independently approved.
+
+The existing `outcomes plan` command exposes normalized `completion` bindings with a
+definition digest (not evidence). The protected controller runs its language-specific static
+adapter on the actual candidate, discovers terminal entrypoints, and checks the
+validator-to-witness-to-publisher flow. The protected findings file for admission includes
+`completion: {operation-id: binding-definition-digest}` only for evaluated bindings and
+records open failures normally. Omitting or reusing the wrong binding digest blocks admission.
+The controller must independently bind the findings to the exact analyzed candidate and scope;
+a digest of a declaration alone is not evidence of source correctness. The existing approved
+lock, proof definitions, native receipts and direct TSF leaves retain authority. Source
+discovery and runtime implementation belong to the consuming project's standards and owner.
+
 ### Significant asynchronous operations
 
 A protected inventory and approved owner contract must classify significant asynchronous

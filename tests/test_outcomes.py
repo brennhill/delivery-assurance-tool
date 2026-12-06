@@ -361,6 +361,125 @@ def replay(request, tmp_path):
             self.assertEqual(evaluate_clause(admission, 'orders.create', clause, 'merge', 'candidate', 'environment', complete).status,
                              'incomplete', clause)
 
+    def completion_profile(self):
+        import copy
+        profile = {'version': 1, 'id': 'completion-v1', 'phases': ['merge', 'pre-release'],
+                   'obligations': {}, 'capabilities': {'native-test-v1': ['native-test-result-v1']},
+                   'completion_required': True}
+        self.catalog['profile'] = profile['id']
+        completion = {}
+        for role, kind in {'outcome': 'outcome', 'partial': 'partial', 'failure': 'failure',
+                           'recovery': 'recovery', 'preservation': 'preservation',
+                           'cancelled': 'failure', 'superseded': 'failure'}.items():
+            clause = copy.deepcopy(self.contract['clauses'][0])
+            clause.update(id=role, kind=kind)
+            for phase in profile['phases']:
+                name = role + '-' + phase
+                positive = {**self.proofs[phase], 'selector': 'tests/test_orders.py::test_order[correct]',
+                            'requires': ['native-test-result-v1']}
+                self.proofs[name] = positive
+                self.proofs[name + '-bad'] = {**positive, 'selector': 'tests/test_orders.py::test_order[wrong]',
+                    'mode': 'negative-control', 'scenario': 'wrong',
+                    'control': {'against': name, 'perturbation': 'bypass owner completion'}}
+                clause['proofs'][phase] = [{'proof': name, 'assertion': 'value'}]
+            clause['negative'] = [{'proof': role + '-' + p + '-bad', 'assertion': 'value',
+                                  'against': role + '-' + p} for p in profile['phases']]
+            completion[role] = clause
+        self.contract['clauses'] = list(completion.values())
+        self.contract['enforcement'] = {'version': 1, 'terminal': {
+            'success': ['src/orders.py#complete'], 'incomplete': ['src/orders.py#retry'],
+            'predicate': 'src/orders.py#validate', 'publisher': 'src/orders.py#publish',
+            'witness': 'src/orders.py#_VerifiedCompletion', 'boundary': 'read',
+            'writes': ['src/orders.py#commit_complete'],
+            'clauses': {kind: kind for kind in completion}}}
+        self.proofs = {k: v for k, v in self.proofs.items()
+                       if k not in ('merge', 'merge-bad', 'pre-release', 'pre-release-bad')}
+        return profile
+
+    def test_completion_profile_requires_binding_and_protected_findings(self):
+        from delivery_assurance_outcomes import admit, contract_lock, completion_bindings
+        profile = self.completion_profile()
+        admission = self.admit(approved_profile=profile)
+        inventory = {'version': 1, 'operations': {'orders.create': 'orders'}}
+        lock = contract_lock(admission)
+        binding = completion_bindings(admission)['orders.create']
+        self.assertEqual(binding['terminal']['success'], ['src/orders.py#complete'])
+        for value in ({}, {'orders.create': 'stale'}):
+            with self.assertRaisesRegex(GateError, 'missing or stale completion'):
+                admit(admission, inventory, lock, {'version': 1, 'open': [], 'completion': value})
+        admit(admission, inventory, lock, {'version': 1, 'open': [],
+              'completion': {'orders.create': binding['definition']}})
+        self.contract.pop('enforcement')
+        with self.assertRaisesRegex(GateError, 'completion enforcement required'):
+            self.admit(approved_profile=profile)
+
+    def test_completion_binding_rejects_missing_obligation_and_wrong_oracle(self):
+        profile = self.completion_profile()
+        terminal = self.contract['enforcement']['terminal']
+        terminal['clauses']['recovery'] = 'partial'
+        with self.assertRaisesRegex(GateError, 'terminal states require distinct clauses'):
+            self.admit(approved_profile=profile)
+        terminal['clauses']['recovery'] = 'recovery'
+        terminal['publisher'] = '../escape.py#publish'
+        with self.assertRaisesRegex(GateError, 'invalid completion symbol'):
+            self.admit(approved_profile=profile)
+        terminal['publisher'] = 'src/orders.py#publish'
+        self.proofs['outcome-merge-bad']['selector'] = 'tests/test_orders.py::test_other[wrong]'
+        self.write('tests/test_orders.py', '@pytest.mark.criterion("orders.SC1")\ndef test_order():\n    assert True\n@pytest.mark.criterion("orders.SC1")\ndef test_other():\n    assert False\n')
+        with self.assertRaisesRegex(GateError, 'same native oracle'):
+            self.admit(approved_profile=profile)
+
+    def test_completion_native_receipts_reject_healthy_but_incomplete_publication(self):
+        import sys
+        from datetime import datetime, timezone
+        from delivery_assurance_outcome_evidence import ApprovedInput, PhaseScope, ProtectedFileEvidence
+        from delivery_assurance_outcome_native import (ExecutionInputs, run_pytest_case, issue_native_receipt,
+                                                       verify_native_capability, CAPABILITY)
+        profile = self.completion_profile()
+        self.write('tests/test_orders.py', """import sqlite3
+import pytest
+
+@pytest.mark.criterion("orders.SC1")
+@pytest.mark.parametrize('bypass', [False, True], ids=['correct', 'wrong'])
+def test_order(tmp_path, bypass):
+    database = tmp_path / 'orders.db'
+    with sqlite3.connect(database) as db:
+        db.executescript("CREATE TABLE units(id TEXT PRIMARY KEY); CREATE TABLE status(done INT); INSERT INTO status VALUES(0)")
+        db.executemany("INSERT INTO units VALUES(?)", [(x,) for x in ('a', 'b', 'c')])
+        actual = {row[0] for row in db.execute("SELECT id FROM units")}
+        if bypass or actual == {'a','b','c','d'}:
+            db.execute("UPDATE status SET done=1")
+    with sqlite3.connect(database) as db:
+        partial = (db.execute("SELECT done FROM status").fetchone()[0], tuple(row[0] for row in db.execute("SELECT id FROM units ORDER BY id")))
+        db.execute("INSERT INTO units VALUES('d')")
+        actual = {row[0] for row in db.execute("SELECT id FROM units")}
+        if actual == {'a','b','c','d'}:
+            db.execute("UPDATE status SET done=1")
+        final = (db.execute("SELECT done FROM status").fetchone()[0], tuple(row[0] for row in db.execute("SELECT id FROM units ORDER BY id")))
+    assert (partial, final) == ((0, ('a','b','c')), (1, ('a','b','c','d')))
+""")
+        admission = self.admit(approved_profile=profile)
+        scope = PhaseScope('candidate', 'environment', 'merge')
+        fingerprint = 'sha256:' + 'b' * 64
+        approved = ApprovedInput('protected-fixture', fingerprint, fingerprint, {'orders': 'git:fixture'})
+        inputs = ExecutionInputs(scope.candidate, scope.environment, fingerprint, fingerprint, approved.candidate_components)
+        store = self.root / 'evidence'
+        store.mkdir()
+        names = ('outcome-merge', 'outcome-merge-bad')
+        for name in names:
+            run = run_pytest_case(sys.executable, self.root, admission.proofs[name]['selector'], inputs)
+            issue_native_receipt(admission, name, scope, approved, run, self.root, store, name)
+        resolver = ProtectedFileEvidence(admission, store, {(scope, name): approved for name in names},
+                                         60, lambda: datetime.now(timezone.utc),
+                                         capability_validators={CAPABILITY: verify_native_capability})
+        leaf = next(leaf for leaf in compile_outcomes(admission, 'merge') if leaf.clause == 'outcome')
+        observations = resolver.observe(leaf, scope)
+        self.assertEqual({row.outcome for row in observations}, {'pass', 'fail'})
+        self.assertEqual(evaluate_clause(admission, 'orders.create', 'outcome', 'merge', 'candidate',
+                                         'environment', observations).status, 'pass')
+        self.assertEqual(evaluate_clause(admission, 'orders.create', 'outcome', 'merge', 'candidate',
+                                         'environment', observations[:1]).status, 'incomplete')
+
     def test_plan_requires_positive_and_same_assertion_control(self):
         admission = self.admit()
         self.assertEqual(set(plan_jobs(admission, 'merge', 'candidate', 'environment')['jobs']), {'merge', 'merge-bad'})
