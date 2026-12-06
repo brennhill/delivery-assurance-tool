@@ -1035,8 +1035,11 @@ lock review. Generation is not approval. Call
 digest; `extension_digests` binds every compiled leaf fingerprint and exact native
 receipt scope. Mutation of
 admitted metadata or mismatched approved lock is rejected. The controller can
-pass the same registry to `select_affected` and `publish_graph`. For full
-completion, `complete(..., extension_validators=...)` revalidates the exact
+pass the same registry to `select_affected` and `publish_graph`. Every actionable
+`issue_native_receipt`, `evaluate_clause`, `evaluate_leaf`, `verify_phase`, and
+`leaf_validator` call likewise requires the current protected registry for
+extension-bearing inventories; missing or failed validation cannot prove a
+clause or issue a receipt. For full completion, `complete(..., extension_validators=...)` revalidates the exact
 retained extension and requires identical normalized result and digest before
 fresh phase verification; missing/changed validator output is incomplete.
 Native CLI planning admits no candidate-selected extension code. Existing

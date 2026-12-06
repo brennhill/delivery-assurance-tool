@@ -267,7 +267,15 @@ def test_order(control):
         return admitted, inventory
 
     def run_phase(  # noqa: PLR0913 — explicit negative-test variations.
-        self, admission, phase, store, *, wrong_identity=False, stale=False, persisted=True
+        self,
+        admission,
+        phase,
+        store,
+        *,
+        wrong_identity=False,
+        stale=False,
+        persisted=True,
+        extension_validators=None,
     ):
         source = self.root / "tests/test_orders.py"
         source_digest = "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest()
@@ -391,6 +399,7 @@ def test_order(control):
                 store,
                 name,
                 authoritative_artifacts={"observation-readback": json.dumps(observation).encode()},
+                extension_validators=extension_validators,
             )
         return (
             scope,
@@ -644,7 +653,11 @@ def test_order(control):
         inventory["extensions"] = {namespace: {"criterion": "orders.SC1"}}
         findings = {"version": 1, "open": []}
 
+        valid = [True]
+
         def validate(raw, core):
+            if not valid[0]:
+                raise ValueError("approval no longer current")
             self.assertTrue(core.semantic_coverage)
             self.assertEqual(core.approved_requirements, inventory["requirements"])
             return {"criterion": raw["criterion"], "operation": "orders.create"}
@@ -652,15 +665,46 @@ def test_order(control):
         validators = {namespace: ProtectedExtensionValidator(validate, CODE, PREDICATE_DIGEST)}
         lock = contract_lock(base, extension_digests=extension_lock(base, inventory, validators))
         admission = admit(base, inventory, lock, findings, extension_validators=validators)
-        scope, _, resolver = self.run_phase(admission, "merge", self.root / "extension-merge")
+        scope, _, resolver = self.run_phase(
+            admission, "merge", self.root / "extension-merge", extension_validators=validators
+        )
         released, _, release_resolver = self.run_phase(
-            admission, "pre-release", self.root / "extension-release"
+            admission,
+            "pre-release",
+            self.root / "extension-release",
+            extension_validators=validators,
         )
         reports = [
-            verify_phase(admission, scope, resolver),
-            verify_phase(admission, released, release_resolver),
+            verify_phase(admission, scope, resolver, extension_validators=validators),
+            verify_phase(admission, released, release_resolver, extension_validators=validators),
         ]
         self.assertTrue(all(report.verdict == "proven" for report in reports))
+        self.assertEqual(verify_phase(admission, scope, resolver).verdict, "unproven")
+        leaf = reports[0].compiled[0]
+        valid[0] = False
+        self.assertEqual(
+            verify_phase(admission, scope, resolver, extension_validators=validators).verdict,
+            "unproven",
+        )
+        score, _ = leaf_validator(
+            admission,
+            leaf,
+            scope,
+            resolver,
+            self.root / "stale-leaf",
+            None,
+            extension_validators=validators,
+        )
+        self.assertEqual(score, 0.0)
+        with self.assertRaises(GateError):
+            self.run_phase(
+                admission, "merge", self.root / "stale-issuance", extension_validators=validators
+            )
+        valid[0] = True
+        self.assertEqual(
+            verify_phase(admission, scope, resolver, extension_validators=validators).verdict,
+            "proven",
+        )
         environments = {"merge": scope.environment, "pre-release": released.environment}
         trusted = {"merge": resolver, "pre-release": release_resolver}
         self.assertEqual(
@@ -705,7 +749,10 @@ def test_order(control):
         self.assertEqual(receipt["inventory_extensions"], admission.extension_digests)
         del receipt["inventory_extensions"]
         receipt_path.write_text(json.dumps(receipt))
-        self.assertEqual(verify_phase(admission, scope, resolver).verdict, "unproven")
+        self.assertEqual(
+            verify_phase(admission, scope, resolver, extension_validators=validators).verdict,
+            "unproven",
+        )
         admission.inventory_extensions[namespace].declared["criterion"] = "changed.SC1"
         self.assertEqual(
             complete(
