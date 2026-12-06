@@ -169,6 +169,22 @@ python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb
 
 From a source checkout, `python3 -m delivery_assurance --help` also works. Use `--trudag /absolute/path/to/trudag` if the trusted executable is outside your `PATH`. Pin the gate and TSF revisions in CI and validate upgrades against your graph.
 
+### Upgrading from 0.4
+
+0.5.0 replaces the flat top-level modules with one `delivery_assurance` package. The `delivery-assurance` command and its existing subcommands and flags are unchanged. Code that imports the tool must change:
+
+| 0.4 import | 0.5 import |
+| --- | --- |
+| delivery_assurance_criteria.criterion_fingerprint | `delivery_assurance.traceability.criterion.criterion_service.criterion_fingerprint` |
+| delivery_assurance_criteria.check_result | `delivery_assurance.traceability.criterion.criterion_service.check_result` |
+| delivery_assurance_outcomes and the other outcome modules | the `outcomes` context; see [Where the controller API lives](#where-the-controller-api-lives) |
+| pytest -p delivery_assurance_native_pytest | `-p delivery_assurance.outcomes.native_receipt.gateways.native_pytest_observer` |
+
+Records written by earlier versions are not accepted:
+
+- Pytest evidence records now list every run (`runs`, `run_count`). Produce fresh evidence; the validator refuses records without them.
+- A sensitivity receipt for a patch fault must record `patched_files`. Rerun `pytest-evidence sensitivity` so the gate does not treat old receipts as stale.
+
 ## Onboard with agent skills
 
 Install the two [Agent Skills](https://agentskills.io/specification) from your application repository. The skills installer prompts for the target coding assistant. [Skills installer documentation](https://github.com/vercel-labs/skills#install-a-skill)
@@ -936,4 +952,4 @@ Ruff enables all stable rule families with exceptions documented in `pyproject.t
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
 
-Last checked at: 2026-12-05T23:24:00Z
+Last checked at: 2026-12-05T23:42:47Z
