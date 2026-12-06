@@ -148,6 +148,7 @@ Coding assistants can guide this flow interactively. See [Onboard with agent ski
 | `delivery-assurance pytest-evidence init` | Write and digest the approved runner specification | — | probe or write failed |
 | `delivery-assurance pytest-evidence sensitivity` | Run a required test under each declared fault and, with `--generate`, each generated mutant | a fault went undetected or mutants survived below the kill ratio | receipts could not be produced or a run was incomplete |
 | `delivery-assurance evidence run` | Run one test command of any stack and write candidate-bound evidence | — | the evidence could not be produced |
+| `delivery-assurance tlc` | Run a trusted bounded TLA+ model with the pinned TLC 1.8.0 JAR | TLC found a violation | the JAR digest did not match, or TLC failed or timed out |
 | `delivery-assurance refresh` | Re-emit one criterion's evaluation after its test changed and print what needs review | items, the policy entry or the runner need review | ambiguous link, missing graph, or unusable policy or runner |
 | `delivery-assurance fingerprints` | Check or refresh policy digests from declared inputs | a digest is stale | invalid manifest |
 | `delivery-assurance policy-diff` | Require approval for weakening policy changes | an unapproved weakening or an invalid approval | unusable input, or signed approvals without the verifier |
@@ -187,18 +188,39 @@ Records written by earlier versions are not accepted:
 
 ## Onboard with agent skills
 
-Install the two [Agent Skills](https://agentskills.io/specification) from your application repository. The skills installer prompts for the target coding assistant. [Skills installer documentation](https://github.com/vercel-labs/skills#install-a-skill)
+Install the [Agent Skills](https://agentskills.io/specification) from your application repository. The skills installer prompts for the target coding assistant. [Skills installer documentation](https://github.com/vercel-labs/skills#install-a-skill)
 
 ```sh
 npx skills add brennhill/delivery-assurance-tool
 ```
 
-For manual installation, copy both skill directories into your assistant's project skills directory.
+For manual installation, copy the desired skill directories, including their companion skills, into your assistant's project skills directory.
 
 1. Invoke [`map-subsystems`](skills/map-subsystems/SKILL.md) at the application root or name a subsystem, such as Jobs. Confirm its immediate children and iterate down that branch. The shared system plan retains dependencies to consumers in other branches.
 2. Invoke [`onboard-subsystem-assurance`](skills/onboard-subsystem-assurance/SKILL.md) for one mapped subsystem, such as Job Recovery. The owner works through a concrete failure scenario before the agent proposes a guarantee. The skill then guides the first executable claim and checks that a contradiction and stale evidence both block the gate.
 
 The CLI and `trudag` use the [same install steps](#install). Begin with one locally runnable subsystem. Affected and full-application decisions require completed setup for every selected subsystem. Use your protected review workflow for decisions that change a guarantee or its required evidence.
+
+## Bounded TLA+ evaluations
+
+For concurrency, retry ordering and recovery guarantees, use the
+[creation skill](skills/create-formal-verification/SKILL.md) and
+[maintenance skill](skills/maintain-formal-verification/SKILL.md). Keep a real entry-point
+evaluation alongside the model.
+
+Provision Java 21 and the [pinned TLC 1.8.0 JAR](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
+in the protected evaluation environment. Run only trusted models there.
+
+```sh
+delivery-assurance tlc --model proof/Cascade.tla --config proof/Cascade.cfg \
+  --jar /opt/assurance/tla2tools.jar --log-dir .assurance/tlc --timeout 60
+```
+
+The runner verifies the JAR digest, saves the complete TLC log and reports exit 0 for a completed
+check, 1 for a violation and 2 for incomplete execution. Have the protected validator bind that
+result and log to the candidate, environment, model, configuration, imported modules and tool
+inputs before invoking the decision gate. Review the model-to-code mapping when those operations
+change. A passing model covers only its documented bounds and assumptions.
 
 ## Run locally
 
@@ -952,4 +974,4 @@ Ruff enables all stable rule families with exceptions documented in `pyproject.t
 
 The test suite includes Hypothesis properties for evidence scope, harness snapshots, and toolchain code changes. The mutation check disables selected guards in temporary copies and requires the corresponding property suite to fail with an assertion.
 
-Last checked at: 2026-12-05T23:42:47Z
+Last checked at: 2026-12-06T05:49:41Z

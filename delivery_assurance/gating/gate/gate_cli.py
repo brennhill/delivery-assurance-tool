@@ -34,6 +34,7 @@ Other commands (each accepts --help):
   refresh                               re-emit one criterion after its test changed
   pytest-evidence [init|sensitivity]    produce pytest evidence
   evidence run                          produce evidence from any test command
+  tlc                                   run a bounded TLA+ evaluation
   fingerprints                          derive policy digests
   policy-diff                           review weakening policy changes
   verify-decision                       check a signed decision

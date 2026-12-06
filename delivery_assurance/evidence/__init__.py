@@ -25,8 +25,14 @@ def commands() -> dict[str, Callable[[list[str]], int]]:
 
         return command_run_cli_main(argv)
 
+    def _tlc(argv: list[str]) -> int:
+        from .tlc_run.tlc_run_cli import tlc_run_cli_main
+
+        return tlc_run_cli_main(argv)
+
     return {
         "pytest-evidence": _pytest_evidence,
         "fingerprints": _fingerprints,
         "evidence": _evidence,
+        "tlc": _tlc,
     }
