@@ -17,6 +17,14 @@ Start with one subsystem from the approved system plan. If its ownership or depe
 
 Every human decision comes from the human owner. The agent may prepare the record from their response. A protected review or authoritative approval record is required for material changes to a guarantee, its exceptions, or required evidence. Keep pending claims and evidence gaps visible.
 
+## Formal verification
+
+Use [create-formal-verification](../create-formal-verification/SKILL.md) by default for guarantees
+that depend on concurrent actions, retry ordering or crash recovery. Pair the bounded model
+evaluation with an implementation check through the real entry point. If modeling is
+inapplicable, record the reason in the assurance case. When covered behavior or its evidence
+changes, use [maintain-formal-verification](../maintain-formal-verification/SKILL.md).
+
 ## Criteria-generated claims
 
 `delivery-assurance criteria --emit-tsf` turns a repository's documented success criteria into generated claims and leaf evaluations whose evidence is the linked tests. Those cover breadth: every stated criterion has a current test. This skill covers depth for the guarantees that matter most: an owner's prediction, a failure scenario and independent evidence. Keep interview-created claims as hand-written items; the generator never rewrites them. When an interview sharpens a generated criterion, change the requirement document and its tests, and regenerate, rather than editing the generated item.
