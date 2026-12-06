@@ -5,7 +5,10 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 
-from delivery_assurance.outcomes.contract.contract_domain import Admission
+from delivery_assurance.outcomes.contract.contract_domain import (
+    Admission,
+    validate_extension_identity,
+)
 from delivery_assurance.outcomes.outcome_declaration.outcome_declaration_domain import (
     Declaration,
     outcome_digest,
@@ -52,6 +55,7 @@ def _leaf(
                 for criterion in clause["criteria"]
             },
             "profile": admission.profile_digest,
+            **({"extensions": admission.extension_digests} if admission.extension_digests else {}),
             **(
                 {"requirements": admission.requirements_digest}
                 if admission.requirements_digest
@@ -73,6 +77,7 @@ def _leaf(
 
 def compile_outcomes(admission: Admission, decision: str) -> tuple[CompiledLeaf, ...]:
     """Build a deterministic graph delta; the protected controller owns publication."""
+    validate_extension_identity(admission)
     require(not admission.missing_selectors, "unresolved native definitions")
     require(decision in admission.phases, "unknown decision")
     require(bool(admission.operations), "no enrolled operations selected")

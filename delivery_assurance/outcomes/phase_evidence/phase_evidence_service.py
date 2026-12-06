@@ -102,6 +102,11 @@ def leaf_validator(  # noqa: PLR0913, PLR0917 — the documented controller inte
         "predicates": [asdict(item) for item in report.predicates],
         "controls": [asdict(item) for item in report.controls],
         "issues": [asdict(item) for item in report.issues],
+        **(
+            {"inventory_extensions": admission.extension_digests}
+            if admission.extension_digests
+            else {}
+        ),
     }
     artifact = artifact_dir / (outcome_digest(payload, "clause-report").split(":", 1)[1] + ".json")
     body = json.dumps(payload, sort_keys=True) + "\n"
@@ -272,7 +277,7 @@ class ProtectedFileEvidence:
         receipt = versioned(
             read_document(contained(self.root, self.receipt_name(name, scope, generation))),
             RECEIPT_FIELDS,
-            ("capabilities",),
+            ("capabilities", "inventory_extensions"),
         )
         proof = self.admission.proofs[name]
         expected = {
@@ -294,6 +299,10 @@ class ProtectedFileEvidence:
         require(
             all(receipt[key] == value for key, value in expected.items()),
             "receipt scope/inputs mismatch",
+        )
+        require(
+            receipt.get("inventory_extensions", {}) == self.admission.extension_digests,
+            "receipt inventory extension scope mismatch",
         )
         for digest_field in ("definition", "adapter_digest", "input_digest"):
             require(matches(FINGERPRINT, receipt[digest_field]), f"invalid {digest_field}")
@@ -396,6 +405,7 @@ class ProtectedFileEvidence:
             outcome_digest(receipt, "receipt"),
             receipt["run_id"],
             {key: row["sha256"] for key, row in receipt["artifacts"].items()},
+            receipt.get("inventory_extensions", {}),
         )
         require(
             isinstance(receipt["observations"], list) and receipt["observations"],

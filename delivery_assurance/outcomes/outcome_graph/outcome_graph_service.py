@@ -1,10 +1,15 @@
 """Check and publish generated outcome leaves in a protected TSF staging workspace."""
 
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Protocol
 
-from delivery_assurance.outcomes.contract.contract_domain import Admission, admit
+from delivery_assurance.outcomes.contract.contract_domain import (
+    Admission,
+    ExtensionValidator,
+    admit,
+)
 from delivery_assurance.outcomes.outcome_declaration.outcome_declaration_domain import (
     Declaration,
     require,
@@ -117,6 +122,7 @@ def publish_graph(  # noqa: PLR0913, PLR0917 — the documented controller inter
     *,
     trudag: str = "trudag",
     timeout: int = DEFAULT_PUBLICATION_TIMEOUT_SECONDS,
+    extension_validators: Mapping[str, ExtensionValidator] | None = None,
 ) -> tuple[str, ...]:
     """Reconcile a protected staging workspace using native TruDag commands.
 
@@ -124,7 +130,9 @@ def publish_graph(  # noqa: PLR0913, PLR0917 — the documented controller inter
     does not commit, push, approve changed policy fingerprints or retire leaves.
     A failed command leaves the staging worktree unqualified for inspection.
     """
-    admission = admit(admission, inventory, approved_lock, findings)
+    admission = admit(
+        admission, inventory, approved_lock, findings, extension_validators=extension_validators
+    )
     require(type(timeout) is int and timeout > 0, "invalid publication timeout")
     require(workspace.is_dir(), "missing protected graph workspace")
     original = read_document(policy_path)

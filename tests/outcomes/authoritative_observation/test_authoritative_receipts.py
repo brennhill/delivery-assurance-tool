@@ -22,8 +22,10 @@ from delivery_assurance.outcomes.authoritative_observation.authoritative_observa
 from delivery_assurance.outcomes.contract.contract_domain import (
     admit,
     contract_lock,
+    extension_lock,
     semantic_claims,
 )
+from delivery_assurance.outcomes.contract.contract_service import ProtectedExtensionValidator
 from delivery_assurance.outcomes.native_receipt.gateways import native_pytest_observer
 from delivery_assurance.outcomes.native_receipt.native_receipt_domain import (
     CAPABILITY,
@@ -635,3 +637,84 @@ def test_order(control):
                 result = verify_phase(admission, scope, resolver)
                 self.assertEqual(result.verdict, "unproven")
                 self.assertIn(reason, " ".join(result.reports[0].incomplete))
+
+    def test_fresh_completion_revalidates_exact_protected_extension(self):
+        base, inventory = self.prepare()
+        namespace = "project/v1"
+        inventory["extensions"] = {namespace: {"criterion": "orders.SC1"}}
+        findings = {"version": 1, "open": []}
+
+        def validate(raw, core):
+            self.assertTrue(core.semantic_coverage)
+            self.assertEqual(core.approved_requirements, inventory["requirements"])
+            return {"criterion": raw["criterion"], "operation": "orders.create"}
+
+        validators = {namespace: ProtectedExtensionValidator(validate, CODE, PREDICATE_DIGEST)}
+        lock = contract_lock(base, extension_digests=extension_lock(base, inventory, validators))
+        admission = admit(base, inventory, lock, findings, extension_validators=validators)
+        scope, _, resolver = self.run_phase(admission, "merge", self.root / "extension-merge")
+        released, _, release_resolver = self.run_phase(
+            admission, "pre-release", self.root / "extension-release"
+        )
+        reports = [
+            verify_phase(admission, scope, resolver),
+            verify_phase(admission, released, release_resolver),
+        ]
+        self.assertTrue(all(report.verdict == "proven" for report in reports))
+        environments = {"merge": scope.environment, "pre-release": released.environment}
+        trusted = {"merge": resolver, "pre-release": release_resolver}
+        self.assertEqual(
+            complete(admission, scope.candidate, environments, reports, trusted=trusted),
+            "incomplete",
+        )
+        self.assertEqual(
+            complete(
+                admission,
+                scope.candidate,
+                environments,
+                reports,
+                trusted=trusted,
+                extension_validators=validators,
+            ),
+            "pass",
+        )
+        changed = {
+            namespace: ProtectedExtensionValidator(
+                lambda raw, _core: {"criterion": raw["criterion"], "operation": "orders.create"},
+                CODE,
+                PREDICATE_DIGEST,
+            )
+        }
+        self.assertEqual(
+            complete(
+                admission,
+                scope.candidate,
+                environments,
+                reports,
+                trusted=trusted,
+                extension_validators=changed,
+            ),
+            "incomplete",
+        )
+        receipt_path = (
+            self.root
+            / "extension-merge"
+            / ProtectedFileEvidence.receipt_name("merge", scope, "merge")
+        )
+        receipt = json.loads(receipt_path.read_text())
+        self.assertEqual(receipt["inventory_extensions"], admission.extension_digests)
+        del receipt["inventory_extensions"]
+        receipt_path.write_text(json.dumps(receipt))
+        self.assertEqual(verify_phase(admission, scope, resolver).verdict, "unproven")
+        admission.inventory_extensions[namespace].declared["criterion"] = "changed.SC1"
+        self.assertEqual(
+            complete(
+                admission,
+                scope.candidate,
+                environments,
+                reports,
+                trusted=trusted,
+                extension_validators=validators,
+            ),
+            "incomplete",
+        )

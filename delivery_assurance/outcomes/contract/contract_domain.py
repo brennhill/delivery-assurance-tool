@@ -4,9 +4,12 @@ The caller supplies protected declarations and attested observations. Nothing he
 selector or promotes candidate-owned test output to evidence.
 """
 
-from collections.abc import Collection
+import re
+from collections.abc import Collection, Mapping
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime
+from typing import Protocol
 
 from delivery_assurance.gating.system.system_domain import prefixes
 from delivery_assurance.outcomes.authoritative_observation.authoritative_observation_domain import (
@@ -24,12 +27,14 @@ from delivery_assurance.outcomes.outcome_declaration.outcome_declaration_domain 
     outcome_digest,
     prose,
     require,
+    validate_tree,
     versioned,
 )
 from delivery_assurance.outcomes.outcome_resources.outcome_resources_domain import (
     resource_definition,
     validate_resource_inventory,
 )
+from delivery_assurance.platform.documents import FINGERPRINT, GateError, matches
 
 KINDS = frozenset(
     {"outcome", "invariant", "identity", "preservation", "partial", "failure", "recovery"}
@@ -64,6 +69,17 @@ CLAUSE_FIELDS = ("id", "kind", "scenario", "effects", "expect", "criteria", "pro
 
 
 @dataclass(frozen=True)
+class InventoryExtension:
+    """Exact protected extension input and controller-validated normalized metadata."""
+
+    declared: Declaration
+    normalized: Declaration
+    validator_entrypoint: str
+    validator_digest: str
+    digest: str
+
+
+@dataclass(frozen=True)
 class Admission:
     """Validated catalog contracts and proof definitions with their digests."""
 
@@ -83,6 +99,24 @@ class Admission:
     semantic_coverage: bool = False
     criteria_scan_clean: bool = True
     requirements_digest: str | None = None
+    approved_requirements: Declaration | None = None
+    inventory_extensions: dict[str, InventoryExtension] = field(default_factory=dict)
+
+    @property
+    def extension_digests(self) -> dict[str, str]:
+        return {name: entry.digest for name, entry in self.inventory_extensions.items()}
+
+
+class ExtensionValidator(Protocol):
+    """Protected controller-owned, versioned validator; raise on unresolved metadata."""
+
+    @property
+    def entrypoint(self) -> str: ...
+
+    @property
+    def digest(self) -> str: ...
+
+    def __call__(self, raw: object, core: Admission) -> Declaration: ...
 
 
 @dataclass(frozen=True)
@@ -515,7 +549,9 @@ def contract_definition(raw: object, scope: ContractScope) -> Declaration:
     return result
 
 
-def contract_lock(admission: Admission) -> Declaration:
+def contract_lock(
+    admission: Admission, *, extension_digests: Mapping[str, str] | None = None
+) -> Declaration:
     """Deterministic meanings for protected review; generating this grants no approval."""
     criteria = sorted(
         {
@@ -525,9 +561,13 @@ def contract_lock(admission: Admission) -> Declaration:
             for criterion in clause["criteria"]
         }
     )
+    extensions = (
+        admission.extension_digests if extension_digests is None else dict(extension_digests)
+    )
     return {
         "version": 1,
         "profile": admission.profile_digest,
+        **({"extensions": extensions} if extensions else {}),
         "anchors": {key: list(value) for key, value in admission.anchors.items()},
         "operations": {
             key: outcome_digest(value, "contract")
@@ -626,14 +666,8 @@ def _require_semantic_coverage(admission: Admission, raw: object) -> None:
     )
 
 
-def admit(
-    admission: Admission, inventory: object, approved_lock: object, findings: object
-) -> Admission:
-    """Check protected pilot inventory, approved definitions and current open findings.
-
-    Scope of this pilot is the full inventory; exclusions, partial selection and
-    additional capabilities require a future protected profile implementation.
-    """
+def _validated_inventory(admission: Admission, inventory: object) -> tuple[Admission, Declaration]:
+    """Validate core inventory and retain exact approved requirements for extension review."""
     require(admission.full_inventory, "full approved inventory required for admission")
     approved = versioned(
         inventory,
@@ -643,6 +677,7 @@ def admit(
             "resource_intensive_operations",
             "cancellable_resource_operations",
             "requirements",
+            "extensions",
         ),
     )
     operations = named(approved["operations"])
@@ -652,19 +687,157 @@ def admit(
     _check_async_inventory(admission, approved)
     validate_resource_inventory(admission.operations, approved)
     require(not admission.missing_selectors, "unresolved native definitions")
-    require(approved_lock == contract_lock(admission), "definitions differ from approved lock")
-    open_findings = versioned(findings, ("open",))
-    require(open_findings["open"] == [], "open semantic findings block admission")
     if "requirements" in approved:
         _require_semantic_coverage(admission, approved["requirements"])
-        return replace(
+        admission = replace(
             admission,
             semantic_coverage=True,
             requirements_digest=outcome_digest(approved["requirements"], "requirements"),
+            approved_requirements=deepcopy(approved["requirements"]),
         )
-    if admission.semantic_coverage or admission.requirements_digest is not None:
-        return replace(admission, semantic_coverage=False, requirements_digest=None)
-    return admission
+    elif admission.semantic_coverage or admission.requirements_digest is not None:
+        admission = replace(
+            admission, semantic_coverage=False, requirements_digest=None, approved_requirements=None
+        )
+    return admission, approved
+
+
+def _extension_digest(
+    name: str, declared: Declaration, normalized: Declaration, entrypoint: str, digest: str
+) -> str:
+    return outcome_digest(
+        {
+            "namespace": name,
+            "validator_entrypoint": entrypoint,
+            "validator_digest": digest,
+            "declared": declared,
+            "normalized": normalized,
+        },
+        "inventory-extension",
+    )
+
+
+def _extension_records(
+    admission: Admission, raw: object, validators: Mapping[str, ExtensionValidator] | None
+) -> dict[str, InventoryExtension]:
+    registered = dict(validators or {})
+    if not isinstance(raw, dict):
+        raise GateError("invalid inventory extensions")
+    require(set(raw) == set(registered), "missing or unknown protected inventory extension")
+    require(
+        set(admission.inventory_extensions) <= set(registered),
+        "previously admitted extension validation missing",
+    )
+    result: dict[str, InventoryExtension] = {}
+    if not registered:
+        return result
+    # A validator sees core admission and its approved requirements, not another extension's output.
+    core = replace(admission, inventory_extensions={})
+    for name, validator in sorted(registered.items()):
+        require(
+            re.fullmatch(r"[a-z][a-z0-9-]*(?:/[a-z][a-z0-9-]*)*/v[1-9][0-9]*", name),
+            "invalid inventory extension namespace/version",
+        )
+        declared = raw[name]
+        require(isinstance(declared, dict), f"{name}: extension must be an object")
+        validate_tree(declared)
+        try:
+            entrypoint = prose(validator.entrypoint)
+            digest = validator.digest
+            require(matches(FINGERPRINT, digest), f"{name}: invalid approved validator digest")
+            normalized = validator(deepcopy(declared), deepcopy(core))
+            require(
+                validator.entrypoint == entrypoint and validator.digest == digest,
+                f"{name}: extension validator identity changed",
+            )
+        except Exception as error:  # Protected project validator failure blocks admission.
+            raise GateError(f"{name}: extension validation failed: {error}") from error
+        require(isinstance(normalized, dict), f"{name}: invalid normalized extension")
+        validate_tree(normalized)
+        result[name] = InventoryExtension(
+            deepcopy(declared),
+            deepcopy(normalized),
+            entrypoint,
+            digest,
+            _extension_digest(name, declared, normalized, entrypoint, digest),
+        )
+    return result
+
+
+def extension_lock(
+    admission: Admission, inventory: object, extension_validators: Mapping[str, ExtensionValidator]
+) -> dict[str, str]:
+    """Preview the extension digests for independent approval; grants no authority."""
+    core, approved = _validated_inventory(admission, inventory)
+    records = _extension_records(core, approved.get("extensions", {}), extension_validators)
+    return {name: row.digest for name, row in records.items()}
+
+
+def validate_extension_identity(admission: Admission) -> None:
+    """Refuse mutated extension/requirements metadata before graph compilation."""
+    if not admission.inventory_extensions:
+        return
+    require(
+        (admission.approved_requirements is None) == (admission.requirements_digest is None),
+        "approved requirements identity missing",
+    )
+    if admission.approved_requirements is not None:
+        validate_tree(admission.approved_requirements)
+        require(
+            admission.requirements_digest
+            == outcome_digest(admission.approved_requirements, "requirements"),
+            "approved requirements changed after extension admission",
+        )
+    for name, row in admission.inventory_extensions.items():
+        validate_tree(row.declared)
+        validate_tree(row.normalized)
+        require(
+            row.digest
+            == _extension_digest(
+                name, row.declared, row.normalized, row.validator_entrypoint, row.validator_digest
+            ),
+            f"{name}: admitted extension identity changed",
+        )
+
+
+def revalidate_inventory_extensions(
+    admission: Admission, extension_validators: Mapping[str, ExtensionValidator] | None
+) -> None:
+    """Require fresh controller validation of exactly the admitted extension metadata."""
+    if not admission.inventory_extensions and not extension_validators:
+        return
+    validate_extension_identity(admission)
+    records = _extension_records(
+        admission,
+        {name: row.declared for name, row in admission.inventory_extensions.items()},
+        extension_validators,
+    )
+    require(records == admission.inventory_extensions, "inventory extension validation changed")
+
+
+def admit(
+    admission: Admission,
+    inventory: object,
+    approved_lock: object,
+    findings: object,
+    *,
+    extension_validators: Mapping[str, ExtensionValidator] | None = None,
+) -> Admission:
+    """Check protected inventory, independently approved definitions and current findings.
+
+    Namespaced extensions are mandatory exactly when independently registered by
+    the protected controller. Unknown, missing or stale extensions block admission.
+    """
+    core, approved = _validated_inventory(admission, inventory)
+    records = _extension_records(core, approved.get("extensions", {}), extension_validators)
+    digests = {name: row.digest for name, row in records.items()}
+    require(
+        approved_lock == contract_lock(core, extension_digests=digests),
+        "definitions differ from approved lock",
+    )
+    open_findings = versioned(findings, ("open",))
+    require(open_findings["open"] == [], "open semantic findings block admission")
+    return replace(core, inventory_extensions=records) if records else core
 
 
 def approved_native_oracle(admission: Admission, name: str) -> str:

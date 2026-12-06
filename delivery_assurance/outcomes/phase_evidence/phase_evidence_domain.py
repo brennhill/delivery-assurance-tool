@@ -14,15 +14,18 @@ from delivery_assurance.outcomes.authoritative_observation.authoritative_observa
 )
 from delivery_assurance.outcomes.contract.contract_domain import (
     Admission,
+    ExtensionValidator,
     binding,
     control_binding,
+    revalidate_inventory_extensions,
+    validate_extension_identity,
 )
 from delivery_assurance.outcomes.outcome_declaration.outcome_declaration_domain import require
 from delivery_assurance.outcomes.outcome_graph.outcome_graph_domain import (
     CompiledLeaf,
     compile_outcomes,
 )
-from delivery_assurance.platform.documents import FINGERPRINT, matches
+from delivery_assurance.platform.documents import FINGERPRINT, GateError, matches
 
 PHASE_STATUSES = ("pass", "fail", "incomplete")
 OBSERVED_OUTCOMES = ("pass", "fail")
@@ -34,6 +37,7 @@ class ReceiptReference:
     receipt_digest: str
     run_id: str
     artifacts: Mapping[str, str]
+    inventory_extensions: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -204,6 +208,7 @@ class _ClauseCheck:
             row.receipt is None
             or row.receipt.run_id != semantic.identity.run_id
             or not row.receipt.artifacts
+            or row.receipt.inventory_extensions != self.admission.extension_digests
             or not matches(FINGERPRINT, row.receipt.receipt_digest)
             or not all(matches(FINGERPRINT, value) for value in row.receipt.artifacts.values())
         ):
@@ -363,6 +368,7 @@ def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller int
     independently of incomplete sibling evidence. Negative controls must observe the
     same assertion implementation as their exact positive pair.
     """
+    validate_extension_identity(admission)
     contract = admission.operations[operation]
     clause = next(c for c in contract["clauses"] if c["id"] == clause_id)
     positives = [binding(item) for item in clause["proofs"][phase]]
@@ -453,16 +459,21 @@ def _phase_status(result: DecisionResult) -> str:
     return status
 
 
-def complete(
+def complete(  # noqa: PLR0913 — exact protected phase and extension inputs.
     admission: Admission,
     candidate: str,
     environments: Mapping[str, str],
     decisions: Sequence[DecisionResult],
     *,
     trusted: Mapping[str, TrustedEvidence] | None = None,
+    extension_validators: Mapping[str, ExtensionValidator] | None = None,
 ) -> str:
     """Aggregate exact integrated candidate results, never reclassifying stale evidence."""
     require(admission.full_inventory, "full approved inventory required for completion")
+    try:
+        revalidate_inventory_extensions(admission, extension_validators)
+    except GateError:
+        return "incomplete"
     require(set(environments) == set(admission.phases), "missing/unknown completion phase")
     require(len(decisions) == len(admission.phases), "missing/duplicate completion result")
     by_phase = {result.scope.decision: result for result in decisions}

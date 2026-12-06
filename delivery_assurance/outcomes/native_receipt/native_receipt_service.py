@@ -12,7 +12,11 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
-from delivery_assurance.outcomes.contract.contract_domain import Admission, approved_native_oracle
+from delivery_assurance.outcomes.contract.contract_domain import (
+    Admission,
+    approved_native_oracle,
+    validate_extension_identity,
+)
 from delivery_assurance.outcomes.native_receipt.gateways.native_pytest_case import (
     run_native_case,
 )
@@ -179,6 +183,7 @@ def issue_native_receipt(  # noqa: PLR0913, PLR0917 — the documented controlle
     The calling controller must prevent ordinary runner/candidate writes to the store.
     This API is not a candidate CLI and no test report authenticates its own scope.
     """
+    validate_extension_identity(admission)
     proof = admission.proofs[proof_name]
     _check_run(proof, scope, approved, run)
     outcome = exact_outcome(run.report, proof["selector"], run.returncode)
@@ -247,6 +252,8 @@ def issue_native_receipt(  # noqa: PLR0913, PLR0917 — the documented controlle
         ],
         "artifacts": artifacts,
     }
+    if admission.extension_digests:
+        receipt["inventory_extensions"] = admission.extension_digests
     if CAPABILITY in proof.get("requires", ()):
         receipt["capabilities"] = {CAPABILITY: payload}
     target = contained(
