@@ -177,6 +177,12 @@ def load_catalog(  # noqa: PLR0913 — the documented catalog loading interface.
         anchors,
         fingerprints.inputs,
         tuple(sorted({rel for item in declarations if (rel := _relative(item, root)) is not None})),
+        active_criteria=active,
+        decided_criteria={
+            key: criterion.decision
+            for key, criterion in report.criteria.items()
+            if criterion.decision is not None
+        },
     )
 
 
@@ -220,7 +226,7 @@ def select_affected(  # noqa: PLR0913, PLR0917 — protected inputs are checked 
     Direct operation anchors and declared proof dependencies/definition inputs can
     broaden, never narrow, the system plan's transitive selection.
     """
-    admit(admission, inventory, approved_lock, findings)
+    admission = admit(admission, inventory, approved_lock, findings)
     require(
         {contract["owner"] for contract in admission.operations.values()} <= systems.keys(),
         "unknown operation owner in system plan",

@@ -309,4 +309,10 @@ def replay(request, tmp_path):
                     "environment",
                     observations,
                 )
-                self.assertEqual(result.status, expected if clause == "stale-dispatch" else "pass")
+                actual = {row.proof: row.outcome for row in observations}
+                self.assertEqual(actual[names[0]], "pass")
+                self.assertEqual(
+                    actual[names[1]],
+                    "pass" if clause == "stale-dispatch" and expected == "fail" else "fail",
+                )
+                self.assertEqual(result.verdict, "unproven")

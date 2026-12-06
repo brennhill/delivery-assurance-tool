@@ -8,6 +8,7 @@ emits a write-once receipt for the existing store.
 
 import hashlib
 import json
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -177,6 +178,8 @@ def issue_native_receipt(  # noqa: PLR0913, PLR0917 — the documented controlle
     checkout: Path,
     protected_store: Path,
     run_id: str,
+    *,
+    authoritative_artifacts: Mapping[str, bytes] | None = None,
 ) -> Path:
     """Issue a receipt only after independently attested actual inputs and exact native result agree.
 
@@ -195,6 +198,23 @@ def issue_native_receipt(  # noqa: PLR0913, PLR0917 — the documented controlle
         "native-report": _artifact(store, run.report, ".native.json"),
         "native-log": _artifact(store, run.log, ".native.log"),
     }
+    if authoritative_artifacts:
+        require(
+            all(name.startswith("observation-") for name in authoritative_artifacts),
+            "invalid authoritative artifact name",
+        )
+        require(
+            not set(authoritative_artifacts) & artifacts.keys(),
+            "duplicate native artifact identity",
+        )
+        artifacts.update(
+            {
+                name: _artifact(store, content, ".observation")
+                for name, content in authoritative_artifacts.items()
+            }
+        )
+    if approved.execution is not None:
+        require(approved.execution.run_id == run_id, "native run generation mismatch")
     payload = {
         "selector": proof["selector"],
         "exit_code": run.returncode,
@@ -229,14 +249,19 @@ def issue_native_receipt(  # noqa: PLR0913, PLR0917 — the documented controlle
                 "outcome": outcome,
                 "assertion_definition": oracle,
                 "boundaries": list(proof["observes"]),
-                "evidence": ["native-report", "native-log"],
+                "evidence": sorted(artifacts),
             }
         ],
         "artifacts": artifacts,
     }
     if CAPABILITY in proof.get("requires", ()):
         receipt["capabilities"] = {CAPABILITY: payload}
-    target = contained(store, ProtectedFileEvidence.receipt_name(proof_name, scope))
+    target = contained(
+        store,
+        ProtectedFileEvidence.receipt_name(
+            proof_name, scope, run_id if approved.execution is not None else None
+        ),
+    )
     _write_once(target, (json.dumps(receipt, sort_keys=True) + "\n").encode())
     return target
 

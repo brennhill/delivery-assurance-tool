@@ -8,6 +8,10 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Protocol
 
+from delivery_assurance.outcomes.authoritative_observation.authoritative_observation_domain import (
+    ExecutionIdentity,
+    SemanticResult,
+)
 from delivery_assurance.outcomes.contract.contract_domain import (
     Admission,
     binding,
@@ -39,6 +43,20 @@ class ObservedAssertion:
     boundaries: tuple[str, ...]
     evidence: str
     capabilities: tuple[str, ...] = ()
+    semantic: SemanticResult | None = None
+
+
+@dataclass(frozen=True)
+class PredicateReport:
+    proof: str
+    predicate: str
+    predicate_digest: str
+    adapter: str
+    adapter_digest: str
+    identity: ExecutionIdentity
+    satisfied: bool
+    observed_at: str
+    evidence: str
 
 
 @dataclass(frozen=True)
@@ -49,6 +67,11 @@ class ClauseReport:
     contradictions: tuple[str, ...]
     incomplete: tuple[str, ...]
     evidence: tuple[str, ...]
+    predicates: tuple[PredicateReport, ...] = ()
+
+    @property
+    def verdict(self) -> str:
+        return {"pass": "proven", "fail": "contradicted", "incomplete": "unproven"}[self.status]
 
 
 @dataclass(frozen=True)
@@ -66,6 +89,7 @@ class ApprovedInput:
     adapter_digest: str
     input_digest: str
     candidate_components: dict[str, str]
+    execution: ExecutionIdentity | None = None
 
 
 class TrustedEvidence(Protocol):
@@ -81,11 +105,15 @@ class DecisionResult:
     status: str
     reports: tuple[ClauseReport, ...]
 
+    @property
+    def verdict(self) -> str:
+        return {"pass": "proven", "fail": "contradicted", "incomplete": "unproven"}[self.status]
+
 
 def combined_status(statuses: Iterable[str]) -> str:
     """Combine statuses: a contradiction outranks missing evidence, which outranks a pass."""
     seen = set(statuses)
-    return "fail" if "fail" in seen else "incomplete" if "incomplete" in seen else "pass"
+    return "fail" if "fail" in seen else "pass" if seen == {"pass"} else "incomplete"
 
 
 @dataclass
@@ -94,12 +122,14 @@ class _ClauseCheck:
 
     admission: Admission
     phase: str
+    operation: str
     candidate: str
     environment: str
     indexed: dict[tuple[str, str], list[ObservedAssertion]]
     incomplete: list[str] = field(default_factory=list)
     contradictions: list[str] = field(default_factory=list)
     evidence: list[str] = field(default_factory=list)
+    predicates: list[PredicateReport] = field(default_factory=list)
 
     def _matches(self, row: ObservedAssertion, proof: str) -> bool:
         expected = self.admission.proofs[proof]
@@ -126,8 +156,52 @@ class _ClauseCheck:
         if not self._matches(row, proof):
             self.incomplete.append(f"{label}: incomplete/mismatched observation")
             return None
+        semantic = row.semantic
+        definition = self.admission.proofs[proof].get("semantic")
+        if (
+            semantic is None
+            or definition is None
+            or not self._semantic_matches(semantic, definition)
+        ):
+            self.incomplete.append(f"{label}: no verified authoritative predicate")
+            return None
+        if set(semantic.identity.boundaries) != set(row.boundaries):
+            self.incomplete.append(f"{label}: authoritative boundary mismatch")
+            return None
         self.evidence.append(row.evidence)
+        self.predicates.append(
+            PredicateReport(
+                proof,
+                semantic.predicate,
+                semantic.predicate_digest,
+                semantic.adapter,
+                semantic.adapter_digest,
+                semantic.identity,
+                semantic.satisfied,
+                semantic.observation.observed_at.isoformat(),
+                row.evidence,
+            )
+        )
         return row
+
+    def _semantic_matches(self, result: SemanticResult, definition: Mapping[str, object]) -> bool:
+        identity = result.identity
+        return (
+            identity.candidate == self.candidate
+            and identity.environment == self.environment
+            and identity.phase == self.phase
+            and identity.operation == self.operation
+            and identity.case == definition["case"]
+            and identity.intervention == definition["intervention"]
+            and result.predicate == definition["predicate"]
+            and result.predicate_digest == definition["predicate_digest"]
+            and result.adapter == definition["adapter"]
+            and result.adapter_digest == definition["adapter_digest"]
+            and result.observation.identity == identity
+            and result.observation.completed is True
+            and (not definition["readback"] or result.observation.persisted is True)
+            and type(result.satisfied) is bool
+        )
 
     def positives(
         self, bindings: Iterable[tuple[str, str]]
@@ -138,8 +212,14 @@ class _ClauseCheck:
             row = self.verified(proof, assertion)
             if row is not None:
                 valid[proof, assertion] = row
-                if row.outcome == "fail":
-                    self.contradictions.append(f"{proof}/{assertion}: positive rejected")
+                if row.semantic is None:
+                    continue
+                if not row.semantic.satisfied:
+                    self.contradictions.append(
+                        f"{proof}/{assertion}: positive predicate contradicted"
+                    )
+                elif row.outcome != "pass":
+                    self.incomplete.append(f"{proof}/{assertion}: native test did not pass")
         return valid
 
     def controls(
@@ -155,8 +235,26 @@ class _ClauseCheck:
                 continue
             if paired is None or row.assertion_definition != paired.assertion_definition:
                 self.incomplete.append(f"{proof}/{assertion}: unmatched assertion definition")
-            elif row.outcome == "pass":
-                self.contradictions.append(f"{proof}/{assertion}: accepted counterexample")
+            else:
+                self._check_intervention(row, paired, proof, assertion)
+
+    def _check_intervention(
+        self, row: ObservedAssertion, paired: ObservedAssertion, proof: str, assertion: str
+    ) -> None:
+        if row.semantic is None or paired.semantic is None:
+            self.incomplete.append(f"{proof}/{assertion}: missing control predicate")
+            return
+        negative, positive = row.semantic, paired.semantic
+        try:
+            matched = positive.verify_control(positive.observation, negative.observation)
+        except Exception:  # noqa: BLE001 — application-owned callback failure means incomplete.
+            matched = False
+        if matched is not True:
+            self.incomplete.append(f"{proof}/{assertion}: unmatched observed target intervention")
+        elif negative.satisfied:
+            self.contradictions.append(f"{proof}/{assertion}: target counterexample accepted")
+        elif row.outcome != "fail":
+            self.incomplete.append(f"{proof}/{assertion}: native assertion did not reject control")
 
 
 def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller interface.
@@ -185,9 +283,11 @@ def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller int
     indexed: dict[tuple[str, str], list[ObservedAssertion]] = {}
     for observed in observations:
         indexed.setdefault((observed.proof, observed.assertion), []).append(observed)
-    check = _ClauseCheck(admission, phase, candidate, environment, indexed)
+    check = _ClauseCheck(admission, phase, operation, candidate, environment, indexed)
     if admission.missing_selectors:
         check.incomplete.append("unresolved native definitions")
+    if not admission.semantic_coverage or "domain" not in clause:
+        check.incomplete.append("complete approved predicate domain not established")
     valid = check.positives(positives)
     check.controls(controls, valid)
     status = "fail" if check.contradictions else "incomplete" if check.incomplete else "pass"
@@ -198,6 +298,7 @@ def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller int
         tuple(check.contradictions),
         tuple(check.incomplete),
         tuple(sorted(set(check.evidence))),
+        tuple(check.predicates),
     )
 
 
@@ -223,6 +324,8 @@ def verify_phase(
     leaves = compile_outcomes(admission, scope.decision)
     reports = tuple(evaluate_leaf(admission, leaf, scope, trusted) for leaf in leaves)
     status = combined_status(row.status for row in reports)
+    if not admission.full_inventory and status == "pass":
+        status = "incomplete"
     return DecisionResult(scope, leaves, status, reports)
 
 
@@ -246,6 +349,8 @@ def complete(
     candidate: str,
     environments: Mapping[str, str],
     decisions: Sequence[DecisionResult],
+    *,
+    trusted: Mapping[str, TrustedEvidence] | None = None,
 ) -> str:
     """Aggregate exact integrated candidate results, never reclassifying stale evidence."""
     require(admission.full_inventory, "full approved inventory required for completion")
@@ -263,5 +368,10 @@ def complete(
         ):
             statuses.append("incomplete")
         else:
-            statuses.append(_phase_status(result))
+            _phase_status(result)
+            if trusted is None or phase not in trusted:
+                statuses.append("incomplete")
+            else:
+                refreshed = verify_phase(admission, result.scope, trusted[phase])
+                statuses.append(refreshed.status)
     return combined_status(statuses)

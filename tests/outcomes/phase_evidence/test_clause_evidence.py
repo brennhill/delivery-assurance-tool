@@ -13,11 +13,11 @@ class ClauseEvidenceTests(OutcomeTests):
         admission = self.admit()
         good, bad = self.observations(admission)
         report = self.evaluate(admission, [dataclasses.replace(good, outcome="fail"), bad])
-        self.assertEqual(report.status, "fail")
-        self.assertIn("positive rejected", report.contradictions[0])
+        self.assertEqual(report.verdict, "unproven")
+        self.assertFalse(report.contradictions)
         report = self.evaluate(admission, [good, dataclasses.replace(bad, outcome="pass")])
-        self.assertEqual(report.status, "fail")
-        self.assertIn("accepted counterexample", report.contradictions[0])
+        self.assertEqual(report.verdict, "unproven")
+        self.assertFalse(report.contradictions)
 
     def test_control_failure_without_same_assertion_is_incomplete(self):
         admission = self.admit()
@@ -36,9 +36,9 @@ class ClauseEvidenceTests(OutcomeTests):
         admission = self.admit()
         good, _ = self.observations(admission)
         report = self.evaluate(admission, [dataclasses.replace(good, outcome="fail")])
-        self.assertEqual(report.status, "fail")
+        self.assertEqual(report.verdict, "unproven")
         self.assertTrue(report.incomplete)
-        self.assertTrue(report.contradictions)
+        self.assertFalse(report.contradictions)
 
     def test_phase_completion_and_leaf_bridge_use_same_scope(self):
         from delivery_assurance.outcomes.phase_evidence.phase_evidence_domain import (
@@ -73,7 +73,9 @@ class ClauseEvidenceTests(OutcomeTests):
         release = PhaseScope("candidate", "integrated", "pre-release")
         first, second = (verify_phase(admission, scope, adapter) for scope in (merge, release))
         environments = {"merge": "environment", "pre-release": "integrated"}
-        self.assertEqual(complete(admission, "candidate", environments, [first, second]), "pass")
+        self.assertEqual(
+            complete(admission, "candidate", environments, [first, second]), "incomplete"
+        )
         self.assertEqual(
             complete(admission, "other-candidate", environments, [first, second]), "incomplete"
         )
@@ -90,10 +92,10 @@ class ClauseEvidenceTests(OutcomeTests):
         score, errors = leaf_validator(
             admission, first.compiled[0], merge, adapter, self.root / "artifacts", result_path
         )
-        self.assertEqual((score, errors), (1.0, []))
+        self.assertEqual((score, errors), (0.0, []))
         actual = json.loads(result_path.read_text())
         self.assertEqual(actual["fingerprint"], first.compiled[0].fingerprint)
-        self.assertEqual(actual["outcome"], "pass")
+        self.assertEqual(actual["outcome"], "incomplete")
         self.assertTrue(Path(actual["evidence"]).is_file())
 
     def test_protected_receipt_store_validates_scope_issuer_and_artifacts(self):
@@ -164,7 +166,7 @@ class ClauseEvidenceTests(OutcomeTests):
             60,
             lambda: datetime(2026, 12, 4, 12, 0, 30, tzinfo=timezone.utc),
         )
-        self.assertEqual(verify_phase(admission, scope, adapter).status, "pass")
+        self.assertEqual(verify_phase(admission, scope, adapter).status, "incomplete")
         path, receipt = receipts["merge"]
         for change in [
             {"issuer": "candidate"},

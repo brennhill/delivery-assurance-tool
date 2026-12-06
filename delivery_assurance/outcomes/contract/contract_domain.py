@@ -5,9 +5,13 @@ selector or promotes candidate-owned test output to evidence.
 """
 
 from collections.abc import Collection
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
+from datetime import UTC, date, datetime
 
 from delivery_assurance.gating.system.system_domain import prefixes
+from delivery_assurance.outcomes.authoritative_observation.authoritative_observation_domain import (
+    semantic_definition,
+)
 from delivery_assurance.outcomes.outcome_concurrency.outcome_concurrency_domain import (
     concurrency_definition,
 )
@@ -74,6 +78,10 @@ class Admission:
     proof_inputs: dict[str, dict[str, str]]
     declaration_paths: tuple[str, ...]
     full_inventory: bool = True
+    active_criteria: frozenset[str] = frozenset()
+    decided_criteria: dict[str, dict[str, str]] = field(default_factory=dict)
+    semantic_coverage: bool = False
+    requirements_digest: str | None = None
 
 
 @dataclass(frozen=True)
@@ -204,7 +212,7 @@ def validate_obligations(
 
 def proof_definition(value: object, profile: Declaration) -> Declaration:
     """Normalize one registered proof: a native selector with its scope and inputs."""
-    proof = mapping(value, PROOF_FIELDS, ("control", "requires"))
+    proof = mapping(value, PROOF_FIELDS, ("control", "requires", "semantic"))
     result = dict(proof)
     for key in ("adapter", "scenario", "decision", "resource_profile"):
         ident(proof[key])
@@ -221,6 +229,11 @@ def proof_definition(value: object, profile: Declaration) -> Declaration:
         require(
             set(result["requires"]) <= set(profile["capabilities"].get(proof["adapter"], ())),
             "unregistered evidence capability",
+        )
+    if "semantic" in proof:
+        result["semantic"] = semantic_definition(proof["semantic"])
+        require(
+            len(result["assertions"]) == 1, "semantic proof must bind exactly one atomic predicate"
         )
     require(proof["mode"] in {"positive", "negative-control"}, "unknown proof mode")
     if proof["mode"] == "negative-control":
@@ -337,6 +350,35 @@ def _negative_bindings(
     require(qualified == positive, f"{key}: unqualified positive assertion")
 
 
+def _semantic_domain(clause: Declaration, scope: ContractScope) -> None:
+    """Every approved finite case needs an atomic predicate and paired target intervention."""
+    domain = set(identifiers(clause["domain"]))
+    predicates: set[tuple[str, str]] = set()
+    for rows in clause["proofs"].values():
+        semantics = [
+            scope.proofs[row["proof"]]["semantic"]
+            for row in rows
+            if "semantic" in scope.proofs[row["proof"]]
+        ]
+        require(len(semantics) == len(rows), "missing authoritative predicate")
+        cases = [row["case"] for row in semantics]
+        require(set(cases) == domain and len(cases) == len(domain), "incomplete finite domain")
+        require(
+            all(row["intervention"] == "none" for row in semantics), "positive has intervention"
+        )
+        predicates.update((row["predicate"], row["predicate_digest"]) for row in semantics)
+    require(len(predicates) == 1, "clause must use one atomic predicate across cases and phases")
+    for row in clause["negative"]:
+        good = scope.proofs[row["against"]]["semantic"]
+        bad = scope.proofs[row["proof"]].get("semantic")
+        require(
+            bad is not None
+            and bad["intervention"] != "none"
+            and all(bad[key] == good[key] for key in good if key != "intervention"),
+            "control is not the same target predicate and domain case",
+        )
+
+
 def _clause(
     clause: object,
     raw: Declaration,
@@ -344,7 +386,7 @@ def _clause(
     scope: ContractScope,
     covered: set[tuple[str, str]],
 ) -> Declaration:
-    row = mapping(clause, CLAUSE_FIELDS)
+    row = mapping(clause, CLAUSE_FIELDS, ("domain",))
     key = ident(row["id"])
     require(row["kind"] in KINDS, f"{key}: unknown clause kind")
     scenario = ident(row["scenario"])
@@ -357,6 +399,8 @@ def _clause(
         require(criterion in scope.active_criteria, f"{key}: criterion {criterion} not active")
     positive = _positive_bindings(row, key, scenario, raw, scope)
     _negative_bindings(row, key, positive, scope)
+    if "domain" in row:
+        _semantic_domain(row, scope)
     return row
 
 
@@ -367,7 +411,7 @@ def _clauses(
     clauses: dict[str, Declaration] = {}
     covered: set[tuple[str, str]] = set()
     for clause in raw["clauses"]:
-        mapping(clause, CLAUSE_FIELDS)
+        mapping(clause, CLAUSE_FIELDS, ("domain",))
         key = ident(clause["id"])
         require(key not in clauses, f"duplicate clause {key}")
         clauses[key] = _clause(clause, raw, scenarios, scope, covered)
@@ -387,6 +431,7 @@ def _normalized_clause(clause: Declaration) -> Declaration:
         clause,
         effects=identifiers(clause["effects"]),
         criteria=identifiers(clause["criteria"]),
+        **({"domain": identifiers(clause["domain"])} if "domain" in clause else {}),
         proofs={
             key: sorted(value, key=lambda row: (row["proof"], row["assertion"]))
             for key, value in clause["proofs"].items()
@@ -475,6 +520,46 @@ def _check_async_inventory(admission: Admission, inventory: Declaration) -> None
     )
 
 
+def _require_semantic_coverage(admission: Admission, raw: object) -> None:
+    """Protected requirements snapshot must cover every known requirement, including history."""
+    requirements = versioned(raw, ("criteria", "supersessions"))
+    require(
+        requirements["criteria"] == admission.criterion_digests, "requirements snapshot differs"
+    )
+    supersessions = requirements["supersessions"]
+    require(isinstance(supersessions, dict), "invalid supersessions")
+    covered = {
+        criterion
+        for operation in admission.operations.values()
+        for clause in operation["clauses"]
+        for criterion in clause["criteria"]
+    }
+    require(covered == admission.active_criteria, "incomplete active criteria coverage")
+    require(
+        set(supersessions) == set(admission.criterion_digests) - covered
+        and set(supersessions) <= admission.decided_criteria.keys(),
+        "unresolved or unapproved historical criteria",
+    )
+    for criterion, row in supersessions.items():
+        mapping(row, ("replacement", "approval", "reason"))
+        decision = admission.decided_criteria[criterion]
+        require(
+            row["approval"] == decision["record"], "supersession approval not the recorded decision"
+        )
+        require(
+            "review" not in decision
+            or date.fromisoformat(decision["review"]) >= datetime.now(UTC).date(),
+            "supersession review expired",
+        )
+        require(row["replacement"] in covered, "supersession lacks active replacement")
+        prose(row["approval"])
+        prose(row["reason"])
+    require(
+        all("domain" in clause for op in admission.operations.values() for clause in op["clauses"]),
+        "operation clauses lack approved finite domain",
+    )
+
+
 def admit(
     admission: Admission, inventory: object, approved_lock: object, findings: object
 ) -> Admission:
@@ -491,6 +576,7 @@ def admit(
             "asynchronous_operations",
             "resource_intensive_operations",
             "cancellable_resource_operations",
+            "requirements",
         ),
     )
     operations = named(approved["operations"])
@@ -503,6 +589,13 @@ def admit(
     require(approved_lock == contract_lock(admission), "definitions differ from approved lock")
     open_findings = versioned(findings, ("open",))
     require(open_findings["open"] == [], "open semantic findings block admission")
+    if "requirements" in approved:
+        _require_semantic_coverage(admission, approved["requirements"])
+        return replace(
+            admission,
+            semantic_coverage=True,
+            requirements_digest=outcome_digest(approved["requirements"], "requirements"),
+        )
     return admission
 
 

@@ -1309,3 +1309,16 @@ thread execution, unrelated read latency, and cancellation of a worker holding a
 file; it does not claim measurements for any downstream product.
 
 Last checked at: 2026-12-05T23:30:00Z
+
+
+## Semantic truth boundary
+
+The authoritative-predicate implementation described in the README supersedes
+any interpretation of native test completion alone as proof of business truth.
+A clause is proven only for its independently reviewed finite case domain, with
+versioned, protected executable oracle and observation adapter, actual correlated
+execution and readback, target-specific control validation, and complete approved
+requirements scope. A native receipt remains a lifecycle observation; a generic
+test failure is not itself a proven semantic contradiction. See
+[authoritative predicate evidence](../README.md#authoritative-predicate-evidence-what-a-proven-outcome-means)
+for the wire schema, trusted controller contract and explicit limits.

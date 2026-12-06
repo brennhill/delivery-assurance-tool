@@ -153,7 +153,7 @@ def outcome_evidence(configuration: dict[str, yaml]) -> tuple[float, list[Except
             "--trudag",
             trudag,
         ]
-        for counterexample, expected in [("wrong", 0), ("expected", 1)]:
+        for counterexample, expected in [("wrong", 2), ("expected", 2)]:
             self.write("counterexample.txt", counterexample)
             result = subprocess.run(command, capture_output=True, text=True, check=False)
             self.assertEqual(result.returncode, expected, result.stderr)

@@ -103,8 +103,12 @@ def _protected(args: argparse.Namespace) -> tuple[object, object, object]:
 
 
 def _admit(admission: Admission, args: argparse.Namespace) -> Declaration:
-    admit(admission, *_protected(args))
-    return {"status": "static-admission-only", "operations": sorted(admission.operations)}
+    admission = admit(admission, *_protected(args))
+    return {
+        "status": "static-admission-only",
+        "operations": sorted(admission.operations),
+        "semantic_coverage": admission.semantic_coverage,
+    }
 
 
 def _affected(admission: Admission, args: argparse.Namespace) -> Declaration:

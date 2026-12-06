@@ -845,9 +845,119 @@ adjudication require separately approved native capability adapters. No arbitrar
 report JSON is promoted to evidence by a candidate CLI. `ProtectedFileEvidence`
 validates scoped issuer, input digest, freshness, artifact hashes and registered
 capability observations. The controller can use `verify_phase`, `complete`, and
-`leaf_validator` for standard TSF scoring. The integration test runs real native
-pytest positive/negative cases and detects a wrongly accepted counterexample;
-the graph test runs the generated leaf through the real TruDag gate.
+`leaf_validator` for standard TSF scoring. The integration tests run real native pytest cases, independently observe durable
+SQLite state, reject wrong persisted outputs and unrelated controls, and exercise
+the generated leaf through the real TruDag gate.
+
+### Authoritative predicate evidence: what a proven outcome means
+
+An exact native test result, including its negative control, is **execution
+evidence only**. It cannot prove arbitrary prose or distinguish an unrelated
+assertion failure from a wrong business result. Native-only Outcome Contracts
+remain usable for static planning and receipt inspection, but their semantic
+verdict is `unproven` and they cannot satisfy a delivery gate.
+
+For a semantic verdict, add an independently reviewed finite `domain` to each
+clause and a `semantic` definition to each bound proof. For example:
+
+```yaml
+# clause
+domain: [ordinary-order, zero-quantity]
+# proof (one positive per domain case per required phase; duplicate cases rejected)
+semantic:
+  version: 1
+  predicate: correct-result
+  predicate_digest: sha256:<approved executable predicate and control-oracle code digest>
+  adapter: durable-order-observation
+  adapter_digest: sha256:<approved observation adapter code digest>
+  case: ordinary-order
+  intervention: none
+  readback: true
+```
+
+All cases and phases use the same atomic predicate identity and digest. Each
+negative uses the same domain case, adapter and predicate, with an independently
+approved distinct intervention identifier replacing `none`. `readback` is an
+explicitly reviewed applicability decision; set it true when the claim concerns
+persisted state. Temporal, relational, absence, preservation, failure/recovery and
+arbitrary application-specific properties can be expressed in normal executable
+predicate code. The adapter supplies actual pre-state, post-state and arbitrary
+observed facts (including event traces); no assertion DSL is introduced.
+
+The protected operation inventory now additionally provides a **reviewed full
+requirements snapshot**, not one inferred from the candidate's implementation:
+
+```yaml
+requirements:
+  version: 1
+  criteria: {orders.SC1: 'sha256:<criterion text digest>'}
+  supersessions: {}
+```
+
+Every known criterion digest must be accounted for and every active criterion
+must have clause coverage. A supersession requires a recorded decision matching
+the protected approval reference, an active replacement and a reason; expired
+review decisions or unresolved/pending requirements block semantic admission.
+A missing snapshot, unsupported proof or unenrolled clause is unproven rather
+than true. Keep the protected snapshot independently reviewed against the real
+specification; the tool can only enumerate criteria that its input inventory and
+scanner know about. Preserve the existing contract lock, reviewed scope and
+findings. Use the **returned** Admission from `admit` for compilation and
+verification. Unadmitted compile previews are not approval; the protected
+requirements digest participates in the admitted leaf fingerprint.
+
+The protected controller must implement and version an `ObservationAuthority`
+(`outcomes/authoritative_observation/authoritative_observation_domain.py`):
+- `read`: decode the artifacts acquired by an independently trusted observation
+  adapter, not native test report files. Obtain actual execution identity,
+  deployment, artifact/components, input manifest, entity, correlation, operation
+  and phase from the observed environment/actual operation and verify durable
+  effects through a separate readback where applicable.
+- `evaluate`: run the independently approved ordinary executable atomic predicate
+  on the observed state and facts. Return exactly a boolean; errors/incomplete
+  adapters remain unproven.
+- `verify_control`: independently check that the paired observation exercised the
+  intended target perturbation on comparable inputs/conditions. Unrelated native
+  assertion failure cannot establish a valid control.
+
+Resolve actual, immutable code and dependency closure digests, and approve the
+adapter/predicate independently of the implementation being tested. The
+controller's loaded code and acquisition paths must be trusted: matching digest
+labels alone cannot authenticate arbitrary program code or data. Supply an
+`ExecutionIdentity` in `ApprovedInput.execution` with the expected actual run,
+component and deployment identities, input digest, environment, phase, operation,
+entity, correlation, case, intervention and observation boundaries. Capture
+authoritative artifacts via that adapter; the controller may pass them as
+`authoritative_artifacts={"observation-readback": bytes}` to
+`issue_native_receipt` (names begin with `observation-`). They use the existing
+content-addressed artifact and append-only receipt store, not a new evidence
+channel. Register the trusted authorities in `ProtectedFileEvidence` under
+`(adapter_id, predicate_id)`. The verifier validates artifact hashes, actual
+identity, readback applicability, observation freshness, exact predicate/adapter
+versions and the independently evaluated boolean, plus the native lifecycle.
+Run IDs identify write-once receipt generations: a new approved execution must
+use a new run ID, rather than overwrite an old attestation.
+
+Verdicts are explicit: `proven` (wire status `pass`) means the independently
+approved predicate held for every required case in the *approved finite scope*,
+and each target-specific negative was valid and rejected; `contradicted` (`fail`)
+means a valid authoritative observation contradicted the predicate or accepted its
+target control; `unproven` (`incomplete`) covers missing, invalid, stale,
+unsupported or incomplete evidence. Reports include predicate/adapter digest,
+actual execution identity, observation time and evidence references. A valid
+contradiction survives missing sibling evidence. An affected-only phase can
+report proven individual clauses but never full phase completion. For full
+completion, supply fresh trusted phase resolvers via `complete(..., trusted={
+"merge": resolver, "pre-release": resolver})`; historical phase summaries alone
+are not sufficient.
+
+This is a deliberately narrow claim, conditional on the independently approved
+oracle and trustworthy observation/acquisition path. It is **not** proof that
+arbitrary natural-language requirements are semantically correct, that a finite
+domain covers every possible execution, or that an unmodeled system behavior is
+true. Use protected runner isolation, actual artifact attestation, and the
+existing signature/in-toto decision transport when required by the controller;
+the library cannot establish those authorities by itself.
 
 ### Where the controller API lives
 

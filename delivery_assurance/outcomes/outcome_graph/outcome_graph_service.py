@@ -124,7 +124,7 @@ def publish_graph(  # noqa: PLR0913, PLR0917 — the documented controller inter
     does not commit, push, approve changed policy fingerprints or retire leaves.
     A failed command leaves the staging worktree unqualified for inspection.
     """
-    admit(admission, inventory, approved_lock, findings)
+    admission = admit(admission, inventory, approved_lock, findings)
     require(type(timeout) is int and timeout > 0, "invalid publication timeout")
     require(workspace.is_dir(), "missing protected graph workspace")
     original = read_document(policy_path)
