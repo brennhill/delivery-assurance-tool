@@ -6,6 +6,8 @@ Start from an existing owned test, BDD scenario, or reproducible probe. The asse
 
 Use a controlled local fault to check sensitivity. For example, omit a required output while retaining an otherwise successful response. The expected result is a failed behavioral assertion and a blocking assurance decision. Run faults against disposable fixtures and test services. Preserve authority, spending limits, and durable production data.
 
+For an importer that writes two related records, trace the public import entry point through both writes and the rollback path. Ask the owner what a rejected row should leave behind if the second write fails. If the owner requires atomicity, look for a test that injects that failure and queries the database for both records. A test that checks only the error response leaves the rollback unobserved. Draft the missing query assertion and exercise it against a disposable database. A mutation that retains the first record while still returning the same error should fail the assertion.
+
 ## Wire one durable case
 
 1. Use the mapped graph workspace and follow the tool's [local setup](https://github.com/brennhill/delivery-assurance-tool/tree/v0.2.0#run-locally). For a new graph, create an independent Git root, initialize it with `trudag init`, and add the owned claim and a linked normative leaf evaluation. The [synthetic demo](https://github.com/brennhill/delivery-assurance-tool/blob/v0.2.0/examples/demo.py) shows graph setup and review commands.
@@ -22,3 +24,5 @@ Use a controlled local fault to check sensitivity. For example, omit a required 
 | Evidence from a different candidate or evaluation revision | Exit 2 with an incomplete or stale-evidence diagnosis. |
 
 Keep each run's raw log and evidence. If a controlled run produces a different result, explain why and leave the case incomplete until the check demonstrates the intended behavior.
+
+Last checked at: 2026-12-05T21:52:18Z
