@@ -1,6 +1,7 @@
 """Contract admission, protected inventory, lock, profiles, jobs and affected selection (bead dat-717)."""
 
 import dataclasses
+from pathlib import Path
 
 from delivery_assurance.outcomes.contract.contract_domain import plan_jobs
 from delivery_assurance.outcomes.outcome_graph.outcome_graph_domain import (
@@ -193,3 +194,76 @@ class ContractTests(OutcomeTests):
         )
         self.assertEqual(set(selected.operations), {"orders.create"})
         self.assertEqual(reason, "outcome declaration changed")
+
+    def test_protected_extension_admission_binds_exact_reviewed_metadata(self):
+        from delivery_assurance.outcomes.authoritative_observation.authoritative_observation_service import (
+            ApprovedCode,
+        )
+        from delivery_assurance.outcomes.contract.contract_domain import (
+            admit,
+            contract_lock,
+            extension_lock,
+        )
+        from delivery_assurance.outcomes.contract.contract_service import (
+            ProtectedExtensionValidator,
+        )
+        from delivery_assurance.outcomes.outcome_graph.outcome_graph_domain import compile_outcomes
+        from delivery_assurance.platform.digests import input_digest
+
+        code = ApprovedCode(Path(__file__).parent, (Path(__file__).name,))
+        digest = input_digest(code.root, code.inputs)
+        admission = self.admit()
+        namespace = "example/project/v1"
+        inventory = {
+            "version": 1,
+            "operations": {"orders.create": "orders"},
+            "extensions": {namespace: {"reviewed": "criterion-value"}},
+        }
+        findings = {"version": 1, "open": []}
+
+        def validate(raw, core):
+            self.assertIn("orders.create", core.operations)
+            if not raw.get("reviewed"):
+                raise ValueError("unresolved project extension")
+            return {"reviewed": raw["reviewed"].upper()}
+
+        validators = {namespace: ProtectedExtensionValidator(validate, code, digest)}
+        proposed = extension_lock(admission, inventory, validators)
+        lock = contract_lock(admission, extension_digests=proposed)
+        protected = admit(admission, inventory, lock, findings, extension_validators=validators)
+        self.assertEqual(
+            protected.inventory_extensions[namespace].normalized, {"reviewed": "CRITERION-VALUE"}
+        )
+        self.assertEqual(protected.extension_digests, proposed)
+        self.assertEqual(protected.inventory_extensions[namespace].validator_digest, digest)
+        self.assertEqual(contract_lock(protected), lock)
+        self.assertNotEqual(
+            compile_outcomes(admission, "merge"), compile_outcomes(protected, "merge")
+        )
+        for bad, registry in (
+            (inventory, None),
+            ({**inventory, "extensions": {}}, validators),
+            ({**inventory, "extensions": {"unknown/v1": {"reviewed": "x"}}}, validators),
+            ({**inventory, "extensions": {namespace: {"reviewed": "changed"}}}, validators),
+            ({**inventory, "extensions": {namespace: {}}}, validators),
+            ({**inventory, "extensions": []}, validators),
+            (inventory, {namespace: validate}),
+            (
+                inventory,
+                {namespace: ProtectedExtensionValidator(lambda _raw, _core: [], code, digest)},
+            ),
+            (
+                inventory,
+                {namespace: ProtectedExtensionValidator(validate, code, "sha256:" + "0" * 64)},
+            ),
+        ):
+            with self.subTest(bad=bad), self.assertRaises(GateError):
+                admit(admission, bad, lock, findings, extension_validators=registry)
+        # Caller-owned declaration mutation does not rewrite its admitted snapshot.
+        inventory["extensions"][namespace]["reviewed"] = "changed later"
+        self.assertEqual(
+            protected.inventory_extensions[namespace].declared, {"reviewed": "criterion-value"}
+        )
+        protected.inventory_extensions[namespace].normalized["reviewed"] = "tampered"
+        with self.assertRaisesRegex(GateError, "identity changed"):
+            compile_outcomes(protected, "merge")

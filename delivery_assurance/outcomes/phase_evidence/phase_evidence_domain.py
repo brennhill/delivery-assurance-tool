@@ -14,15 +14,17 @@ from delivery_assurance.outcomes.authoritative_observation.authoritative_observa
 )
 from delivery_assurance.outcomes.contract.contract_domain import (
     Admission,
+    ExtensionValidator,
     binding,
     control_binding,
+    revalidate_inventory_extensions,
 )
 from delivery_assurance.outcomes.outcome_declaration.outcome_declaration_domain import require
 from delivery_assurance.outcomes.outcome_graph.outcome_graph_domain import (
     CompiledLeaf,
     compile_outcomes,
 )
-from delivery_assurance.platform.documents import FINGERPRINT, matches
+from delivery_assurance.platform.documents import FINGERPRINT, GateError, matches
 
 PHASE_STATUSES = ("pass", "fail", "incomplete")
 OBSERVED_OUTCOMES = ("pass", "fail")
@@ -34,6 +36,7 @@ class ReceiptReference:
     receipt_digest: str
     run_id: str
     artifacts: Mapping[str, str]
+    inventory_extensions: Mapping[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -204,6 +207,7 @@ class _ClauseCheck:
             row.receipt is None
             or row.receipt.run_id != semantic.identity.run_id
             or not row.receipt.artifacts
+            or row.receipt.inventory_extensions != self.admission.extension_digests
             or not matches(FINGERPRINT, row.receipt.receipt_digest)
             or not all(matches(FINGERPRINT, value) for value in row.receipt.artifacts.values())
         ):
@@ -356,6 +360,8 @@ def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller int
     candidate: str,
     environment: str,
     observations: Iterable[object],
+    *,
+    extension_validators: Mapping[str, ExtensionValidator] | None = None,
 ) -> ClauseReport:
     """Evaluate attested observations; authentication belongs to the protected caller.
 
@@ -363,6 +369,17 @@ def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller int
     independently of incomplete sibling evidence. Negative controls must observe the
     same assertion implementation as their exact positive pair.
     """
+    try:
+        revalidate_inventory_extensions(admission, extension_validators)
+    except GateError:
+        return ClauseReport(
+            operation,
+            clause_id,
+            "incomplete",
+            (),
+            ("current protected extension validation failed",),
+            (),
+        )
     contract = admission.operations[operation]
     clause = next(c for c in contract["clauses"] if c["id"] == clause_id)
     positives = [binding(item) for item in clause["proofs"][phase]]
@@ -408,9 +425,26 @@ def evaluate_clause(  # noqa: PLR0913, PLR0917 — the documented controller int
 
 
 def evaluate_leaf(
-    admission: Admission, leaf: CompiledLeaf, scope: PhaseScope, trusted: TrustedEvidence
+    admission: Admission,
+    leaf: CompiledLeaf,
+    scope: PhaseScope,
+    trusted: TrustedEvidence,
+    *,
+    extension_validators: Mapping[str, ExtensionValidator] | None = None,
 ) -> ClauseReport:
     """Evaluate one compiled leaf in ``scope`` from the trusted adapter's observations."""
+    try:
+        revalidate_inventory_extensions(admission, extension_validators)
+        require(leaf in compile_outcomes(admission, scope.decision), "unknown/stale compiled leaf")
+    except GateError:
+        return ClauseReport(
+            leaf.operation,
+            leaf.clause,
+            "incomplete",
+            (),
+            ("current protected admission or leaf validation failed",),
+            (),
+        )
     try:
         observations = trusted.observe(leaf, scope)
     except Exception:  # noqa: BLE001 — an incomplete external adapter cannot establish truth.
@@ -423,15 +457,26 @@ def evaluate_leaf(
         scope.candidate,
         scope.environment,
         observations,
+        extension_validators=extension_validators,
     )
 
 
 def verify_phase(
-    admission: Admission, scope: PhaseScope, trusted: TrustedEvidence
+    admission: Admission,
+    scope: PhaseScope,
+    trusted: TrustedEvidence,
+    *,
+    extension_validators: Mapping[str, ExtensionValidator] | None = None,
 ) -> DecisionResult:
     """Verify all enrolled operation clauses for one phase using a protected adapter."""
-    leaves = compile_outcomes(admission, scope.decision)
-    reports = tuple(evaluate_leaf(admission, leaf, scope, trusted) for leaf in leaves)
+    try:
+        leaves = compile_outcomes(admission, scope.decision)
+    except GateError:
+        return DecisionResult(scope, (), "incomplete", ())
+    reports = tuple(
+        evaluate_leaf(admission, leaf, scope, trusted, extension_validators=extension_validators)
+        for leaf in leaves
+    )
     status = combined_status(row.status for row in reports)
     if not admission.full_inventory and status == "pass":
         status = "incomplete"
@@ -453,16 +498,21 @@ def _phase_status(result: DecisionResult) -> str:
     return status
 
 
-def complete(
+def complete(  # noqa: PLR0913 — exact protected phase and extension inputs.
     admission: Admission,
     candidate: str,
     environments: Mapping[str, str],
     decisions: Sequence[DecisionResult],
     *,
     trusted: Mapping[str, TrustedEvidence] | None = None,
+    extension_validators: Mapping[str, ExtensionValidator] | None = None,
 ) -> str:
     """Aggregate exact integrated candidate results, never reclassifying stale evidence."""
     require(admission.full_inventory, "full approved inventory required for completion")
+    try:
+        revalidate_inventory_extensions(admission, extension_validators)
+    except GateError:
+        return "incomplete"
     require(set(environments) == set(admission.phases), "missing/unknown completion phase")
     require(len(decisions) == len(admission.phases), "missing/duplicate completion result")
     by_phase = {result.scope.decision: result for result in decisions}
@@ -481,6 +531,11 @@ def complete(
             if trusted is None or phase not in trusted:
                 statuses.append("incomplete")
             else:
-                refreshed = verify_phase(admission, result.scope, trusted[phase])
+                refreshed = verify_phase(
+                    admission,
+                    result.scope,
+                    trusted[phase],
+                    extension_validators=extension_validators,
+                )
                 statuses.append(refreshed.status)
     return combined_status(statuses)

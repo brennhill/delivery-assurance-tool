@@ -13,7 +13,11 @@ from delivery_assurance.outcomes.authoritative_observation.authoritative_observa
 from delivery_assurance.outcomes.authoritative_observation.authoritative_observation_service import (
     ObservationAuthority,
 )
-from delivery_assurance.outcomes.contract.contract_domain import Admission, approved_native_oracle
+from delivery_assurance.outcomes.contract.contract_domain import (
+    Admission,
+    ExtensionValidator,
+    approved_native_oracle,
+)
 from delivery_assurance.outcomes.outcome_declaration.outcome_declaration_domain import (
     Declaration,
     identifiers,
@@ -29,7 +33,6 @@ from delivery_assurance.outcomes.outcome_declaration.outcome_declaration_service
 )
 from delivery_assurance.outcomes.outcome_graph.outcome_graph_domain import (
     CompiledLeaf,
-    compile_outcomes,
     leaf_clause,
 )
 from delivery_assurance.outcomes.phase_evidence.phase_evidence_domain import (
@@ -77,14 +80,17 @@ def leaf_validator(  # noqa: PLR0913, PLR0917 — the documented controller inte
     trusted: TrustedEvidence,
     artifact_dir: Path,
     results: Path | None,
+    *,
+    extension_validators: Mapping[str, ExtensionValidator] | None = None,
 ) -> tuple[float, list[Exception | Warning]]:
     """Bridge a protected controller to the existing TSF score/completion protocol.
 
     ``admission`` and ``scope`` must be from protected inputs, not validator config
     copied from candidate files. The caller owns append-only artifact storage.
     """
-    require(leaf in compile_outcomes(admission, scope.decision), "unknown/stale compiled leaf")
-    report = evaluate_leaf(admission, leaf, scope, trusted)
+    report = evaluate_leaf(
+        admission, leaf, scope, trusted, extension_validators=extension_validators
+    )
     artifact_dir.mkdir(parents=True, exist_ok=True)
     payload = {
         "id": leaf.id,
@@ -102,6 +108,11 @@ def leaf_validator(  # noqa: PLR0913, PLR0917 — the documented controller inte
         "predicates": [asdict(item) for item in report.predicates],
         "controls": [asdict(item) for item in report.controls],
         "issues": [asdict(item) for item in report.issues],
+        **(
+            {"inventory_extensions": admission.extension_digests}
+            if admission.extension_digests
+            else {}
+        ),
     }
     artifact = artifact_dir / (outcome_digest(payload, "clause-report").split(":", 1)[1] + ".json")
     body = json.dumps(payload, sort_keys=True) + "\n"
@@ -272,7 +283,7 @@ class ProtectedFileEvidence:
         receipt = versioned(
             read_document(contained(self.root, self.receipt_name(name, scope, generation))),
             RECEIPT_FIELDS,
-            ("capabilities",),
+            ("capabilities", "inventory_extensions"),
         )
         proof = self.admission.proofs[name]
         expected = {
@@ -294,6 +305,10 @@ class ProtectedFileEvidence:
         require(
             all(receipt[key] == value for key, value in expected.items()),
             "receipt scope/inputs mismatch",
+        )
+        require(
+            receipt.get("inventory_extensions", {}) == self.admission.extension_digests,
+            "receipt inventory extension scope mismatch",
         )
         for digest_field in ("definition", "adapter_digest", "input_digest"):
             require(matches(FINGERPRINT, receipt[digest_field]), f"invalid {digest_field}")
@@ -396,6 +411,7 @@ class ProtectedFileEvidence:
             outcome_digest(receipt, "receipt"),
             receipt["run_id"],
             {key: row["sha256"] for key, row in receipt["artifacts"].items()},
+            receipt.get("inventory_extensions", {}),
         )
         require(
             isinstance(receipt["observations"], list) and receipt["observations"],

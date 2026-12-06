@@ -2,16 +2,21 @@
 
 import hashlib
 import tempfile
-from collections.abc import Collection
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from delivery_assurance.gating.system.system_domain import prefixes
 from delivery_assurance.gating.system.system_service import COMMIT, System, affected
+from delivery_assurance.outcomes.authoritative_observation.authoritative_observation_service import (
+    ApprovedCode,
+    executable_entrypoint,
+)
 from delivery_assurance.outcomes.contract.contract_domain import (
     DEFAULT_PHASES,
     Admission,
     ContractScope,
+    ExtensionValidator,
     admit,
     contract_definition,
     default_profile,
@@ -34,6 +39,25 @@ from delivery_assurance.outcomes.outcome_declaration.outcome_declaration_service
 from delivery_assurance.platform.documents import GateError, matches
 from delivery_assurance.platform.git import GitCli
 from delivery_assurance.traceability.criterion.criterion_service import Report
+
+
+@dataclass(frozen=True)
+class ProtectedExtensionValidator:
+    """Measure a project-owned validator's independently approved executable closure."""
+
+    callback: Callable[[object, Admission], Declaration]
+    code: ApprovedCode
+    digest: str
+
+    @property
+    def entrypoint(self) -> str:
+        return executable_entrypoint(self.callback)
+
+    def __call__(self, raw: object, core: Admission) -> Declaration:
+        self.code.verify(self.digest, self.callback)
+        normalized = self.callback(raw, core)
+        self.code.verify(self.digest, self.callback)
+        return normalized
 
 
 @dataclass
@@ -221,13 +245,17 @@ def select_affected(  # noqa: PLR0913, PLR0917 — protected inputs are checked 
     systems: dict[str, System],
     globals_: list[str],
     changes: list[str],
+    *,
+    extension_validators: Mapping[str, ExtensionValidator] | None = None,
 ) -> tuple[Admission, str]:
     """Select from fully admitted inventory using the existing system-impact owner.
 
     Direct operation anchors and declared proof dependencies/definition inputs can
     broaden, never narrow, the system plan's transitive selection.
     """
-    admission = admit(admission, inventory, approved_lock, findings)
+    admission = admit(
+        admission, inventory, approved_lock, findings, extension_validators=extension_validators
+    )
     require(
         {contract["owner"] for contract in admission.operations.values()} <= systems.keys(),
         "unknown operation owner in system plan",

@@ -1008,6 +1008,44 @@ A local fixture exercises the generic path, including a separate temporal event
 ordering property, but does not certify a real target deployment/controller.
 The library cannot establish those external authorities by itself.
 
+### Protected project-specific inventory extensions
+
+Projects may add namespaced, versioned metadata to the **protected** inventory,
+for example `extensions: {project/feature/v1: {...}}`. The DAT core does not
+interpret project-specific semantics or discover validators from candidate
+files. A protected controller independently registers the exact mandatory
+`extension_validators` mapping of namespace to a
+`ProtectedExtensionValidator(callback, ApprovedCode(root, inputs), digest)`
+from the contract service. The callback implements
+`(raw_extension, core_admission) -> normalized_JSON_object`. Its actual measured
+closure and module-qualified entrypoint are independently reviewed and bound to
+the extension digest, and the wrapper measures the closure before/after validation. The validator sees
+the validated core operations, criteria, proofs and `approved_requirements`
+(including reviewed historical supersessions), and must raise on unresolved or
+invalid declarations. Unknown namespace, missing registered extension, invalid
+shape or validator error blocks admission. Neither an extension nor a callback
+grants semantic proof by itself.
+
+Use `extension_lock(admission, inventory, extension_validators)` to preview
+the exact declared+normalized metadata digests, then
+`contract_lock(admission, extension_digests=preview)` for independently approved
+lock review. Generation is not approval. Call
+`admit(..., extension_validators=...)` against that protected lock. The admitted
+`inventory_extensions` retains each exact declared/normalized object and its
+digest; `extension_digests` binds every compiled leaf fingerprint and exact native
+receipt scope. Mutation of
+admitted metadata or mismatched approved lock is rejected. The controller can
+pass the same registry to `select_affected` and `publish_graph`. Every actionable
+`issue_native_receipt`, `evaluate_clause`, `evaluate_leaf`, `verify_phase`, and
+`leaf_validator` call likewise requires the current protected registry for
+extension-bearing inventories; missing or failed validation cannot prove a
+clause or issue a receipt. For full completion, `complete(..., extension_validators=...)` revalidates the exact
+retained extension and requires identical normalized result and digest before
+fresh phase verification; missing/changed validator output is incomplete.
+Native CLI planning admits no candidate-selected extension code. Existing
+inventories without registered extensions retain their original lock format and
+behavior.
+
 ### Where the controller API lives
 
 The controller-facing functions live in the `outcomes` context, one feature per concern:
