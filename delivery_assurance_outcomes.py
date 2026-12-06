@@ -165,7 +165,8 @@ PILOT_PROFILE = 'deterministic-pilot-v1'
 
 def profile_definition(raw):
     """Normalize an independently approved profile, not a candidate-selected module."""
-    versioned(raw, ('id', 'phases', 'obligations', 'capabilities'))
+    versioned(raw, ('id', 'phases', 'obligations', 'capabilities'), ('completion_required',))
+    require(type(raw.get('completion_required', False)) is bool, 'invalid completion requirement')
     ident(raw['id'])
     phases = identifiers(raw['phases'])
     require(isinstance(raw['obligations'], dict), 'invalid profile obligations')
@@ -182,7 +183,10 @@ def profile_definition(raw):
     capabilities = {ident(adapter): identifiers(values) for adapter, values in raw['capabilities'].items()}
     require({row['capability'] for row in obligations.values() if 'capability' in row} <=
             {cap for values in capabilities.values() for cap in values}, 'unregistered profile capability')
-    return {'version': 1, 'id': raw['id'], 'phases': phases, 'obligations': obligations, 'capabilities': capabilities}
+    result = {'version': 1, 'id': raw['id'], 'phases': phases, 'obligations': obligations, 'capabilities': capabilities}
+    if 'completion_required' in raw:
+        result['completion_required'] = raw['completion_required']
+    return result
 
 
 def validate_obligations(contract, profile, proofs):
@@ -385,8 +389,67 @@ def concurrency_definition(raw, contract, clauses, proofs):
     return raw
 
 
+COMPLETION_KINDS = {'outcome': 'outcome', 'partial': 'partial', 'failure': 'failure',
+                    'recovery': 'recovery', 'preservation': 'preservation',
+                    'cancelled': 'failure', 'superseded': 'failure'}
+
+
+def completion_symbol(value):
+    """A root-relative source reference resolved by the controller's language adapter."""
+    prose(value)
+    path, separator, symbol = value.partition('#')
+    require(separator and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.]*', symbol)
+            and not any(part in ('', '.', '..') for part in path.split('/'))
+            and '\\' not in path and ':' not in path, 'invalid completion symbol reference')
+    return value
+
+
+def completion_definition(raw, contract, clauses, proofs):
+    versioned(raw, ('terminal',))
+    terminal = mapping(raw['terminal'], ('success', 'incomplete', 'predicate', 'publisher',
+                                         'witness', 'boundary', 'writes', 'clauses'))
+    result = dict(terminal)
+    for key in ('success', 'incomplete', 'writes'):
+        refs = terminal[key]
+        require(isinstance(refs, list) and refs, f'completion {key} requires explicit symbols')
+        normalized = sorted(completion_symbol(ref) for ref in refs)
+        require(len(normalized) == len(set(normalized)), f'duplicate completion {key} symbol')
+        result[key] = normalized
+    for key in ('predicate', 'publisher', 'witness'):
+        completion_symbol(terminal[key])
+    require(not set(result['success']) & set(result['incomplete']), 'overlapping success and incomplete boundary')
+    symbols = [*result['success'], *result['incomplete'], *result['writes'], result['predicate'], result['publisher'], result['witness']]
+    require(len(set(symbols)) == len(symbols), 'completion roles must be distinct')
+    boundary = ident(terminal['boundary'])
+    require(boundary in contract['boundaries'], 'unknown completion observation boundary')
+    mapping(terminal['clauses'], COMPLETION_KINDS)
+    require(len(set(terminal['clauses'].values())) == len(COMPLETION_KINDS), 'completion terminal states require distinct clauses')
+    for role, clause_id in terminal['clauses'].items():
+        require(ident(clause_id) in clauses and clauses[clause_id]['kind'] == COMPLETION_KINDS[role],
+                f'completion requires {role} clause')
+        clause = clauses[clause_id]
+        for rows in (*clause['proofs'].values(), clause['negative']):
+            for row in rows:
+                proof = proofs[row['proof']]
+                require(boundary in proof['observes'], 'completion proof misses terminal boundary')
+                require('native-test-result-v1' in proof.get('requires', ()), 'completion proof lacks verified native test capability')
+        for row in clause['negative']:
+            positive, control = proofs[row['against']], proofs[row['proof']]
+            require(positive['adapter'] == control['adapter']
+                    and positive['selector'].partition('[')[0] == control['selector'].partition('[')[0],
+                    'completion control must exercise same native oracle')
+    return {'version': 1, 'terminal': result}
+
+
+def completion_bindings(admission):
+    """Exact normalized bindings for source adapters; not verification evidence."""
+    return {operation: {'terminal': contract['enforcement']['terminal'],
+                        'definition': digest(contract['enforcement'], 'completion-binding')}
+            for operation, contract in sorted(admission.operations.items()) if 'enforcement' in contract}
+
+
 def contract_definition(raw, operation, owner, phases, proofs, report, profile, contract_path=None):
-    versioned(raw, ('operation', 'owner', 'entrypoint', 'significance', 'boundaries', 'effects', 'scenarios', 'clauses'), ('dispositions', 'concurrency', 'resources'))
+    versioned(raw, ('operation', 'owner', 'entrypoint', 'significance', 'boundaries', 'effects', 'scenarios', 'clauses'), ('dispositions', 'concurrency', 'resources', 'enforcement'))
     require(raw['operation'] == operation and raw['owner'] == owner, f'{operation}: catalog identity mismatch')
     prose(raw['entrypoint']); identifiers(raw['significance'])
     for field in ('boundaries', 'effects'):
@@ -442,6 +505,10 @@ def contract_definition(raw, operation, owner, phases, proofs, report, profile, 
     require(any(c['kind'] == 'outcome' for c in clauses.values()), f'{operation}: no business outcome')
     require(all((s, e) in covered for s, sc in scenarios.items() for e in sc['effects']), f'{operation}: uncovered scenario/effect')
     result = dict(raw)
+    require(not profile.get('completion_required') or 'enforcement' in raw,
+            f'{operation}: business completion enforcement required')
+    if 'enforcement' in raw:
+        result['enforcement'] = completion_definition(raw['enforcement'], raw, clauses, proofs)
     require('asynchronous' not in raw['significance'] or 'concurrency' in raw,
             f'{operation}: significant asynchronous operation lacks concurrency invariants')
     if 'concurrency' in raw:
@@ -559,8 +626,11 @@ def admit(admission, inventory, approved_lock, findings):
     validate_resource_inventory(admission.operations, inventory)
     require(not admission.missing_selectors, 'unresolved native definitions')
     require(approved_lock == contract_lock(admission), 'definitions differ from approved lock')
-    versioned(findings, ('open',))
+    versioned(findings, ('open',), ('completion',))
     require(findings['open'] == [], 'open semantic findings block admission')
+    expected_completion = {operation: row['definition'] for operation, row in completion_bindings(admission).items()}
+    require(findings.get('completion', {}) == expected_completion,
+            'missing or stale completion boundary findings')
     return admission
 
 
@@ -885,6 +955,8 @@ def main(argv=None):
         if args.command == 'plan':
             result = {'status': 'static-plan-only', 'operations': sorted(admission.operations),
                       'missing_selectors': admission.missing_selectors}
+            if bindings := completion_bindings(admission):
+                result['completion'] = bindings
         elif args.command == 'lock':
             result = contract_lock(admission)
         elif args.command in ('admit', 'affected', 'publish'):
