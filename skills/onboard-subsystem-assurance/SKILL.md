@@ -17,6 +17,16 @@ Start with one subsystem from the approved system plan. If its ownership or depe
 
 Every human decision comes from the human owner. The agent may prepare the record from their response. A protected review or authoritative approval record is required for material changes to a guarantee, its exceptions, or required evidence. Keep pending claims and evidence gaps visible.
 
+## Start before implementation
+
+For new behavior, run the owner interview and draft the evidence graph before changing production
+code. Use the edge-case prompts to agree on the observable results, failure behavior and recovery.
+Make the acceptance checks executable at the boundary that controls the outcome. If a race,
+retry or crash has consequential orderings, build and challenge the bounded model during design.
+Record the owner-approved expectations before implementation, then collect candidate-bound results
+when the code exists. For an existing subsystem, run the same inquiry on current behavior and
+reproduce suspected gaps before changing it.
+
 ## Explore behavior and coverage
 
 Use the [edge-case interview reference](references/edge-cases.md) to build the initial evidence graph from the owner's observable expectations. Walk through success,
