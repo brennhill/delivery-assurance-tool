@@ -25,18 +25,39 @@ From a source checkout, `python3 delivery_assurance.py --help` also works. Use `
 
 ## Onboard with agent skills
 
-Install the two [Agent Skills](https://agentskills.io/specification) from your application repository. The skills installer prompts for the target coding assistant. [Skills installer documentation](https://github.com/vercel-labs/skills#install-a-skill)
+Install the [Agent Skills](https://agentskills.io/specification) from your application repository. The skills installer prompts for the target coding assistant. [Skills installer documentation](https://github.com/vercel-labs/skills#install-a-skill)
 
 ```sh
 npx skills add brennhill/delivery-assurance-tool
 ```
 
-For manual installation, copy both skill directories into your assistant's project skills directory.
+For manual installation, copy the desired skill directories, including their companion skills, into your assistant's project skills directory.
 
 1. Invoke [`map-subsystems`](skills/map-subsystems/SKILL.md) at the application root or name a subsystem, such as Jobs. Confirm its immediate children and iterate down that branch. The shared system plan retains dependencies to consumers in other branches.
 2. Invoke [`onboard-subsystem-assurance`](skills/onboard-subsystem-assurance/SKILL.md) for one mapped subsystem, such as Job Recovery. The owner works through a concrete failure scenario before the agent proposes a guarantee. The skill then guides the first executable claim and checks that a contradiction and stale evidence both block the gate.
 
 The CLI and `trudag` use the [same install steps](#install). Begin with one locally runnable subsystem. Affected and full-application decisions require completed setup for every selected subsystem. Use your protected review workflow for decisions that change a guarantee or its required evidence.
+
+## Bounded TLA+ evaluations
+
+For concurrency, retry ordering and recovery guarantees, use the
+[creation skill](skills/create-formal-verification/SKILL.md) and
+[maintenance skill](skills/maintain-formal-verification/SKILL.md). Keep a real entry-point
+evaluation alongside the model.
+
+Provision Java 21 and the [pinned TLC 1.8.0 JAR](https://github.com/tlaplus/tlaplus/releases/tag/v1.8.0)
+in the protected evaluation environment. Run only trusted models there.
+
+```sh
+delivery-assurance tlc --model proof/Cascade.tla --config proof/Cascade.cfg \
+  --jar /opt/assurance/tla2tools.jar --log-dir .assurance/tlc --timeout 60
+```
+
+The runner verifies the JAR digest, saves the complete TLC log and reports exit 0 for a completed
+check, 1 for a violation and 2 for incomplete execution. Have the protected validator bind that
+result and log to the candidate, environment, model, configuration, imported modules and tool
+inputs before invoking the decision gate. Review the model-to-code mapping when those operations
+change. A passing model covers only its documented bounds and assumptions.
 
 ## Run locally
 
