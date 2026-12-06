@@ -19,7 +19,7 @@ Every human decision comes from the human owner. The agent may prepare the recor
 
 ## Explore behavior and coverage
 
-Build the initial evidence graph from the owner's observable expectations. Walk through success,
+Use the [edge-case interview reference](references/edge-cases.md) to build the initial evidence graph from the owner's observable expectations. Walk through success,
 refusal and recovery from each entry point. Ask concrete questions about empty and oversized inputs,
 resource saturation, abrupt worker loss (including OOM kills), concurrent changes, cancellation,
 replay and dependency failures. For each applicable case document the limit or failure point,
