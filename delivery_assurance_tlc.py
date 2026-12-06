@@ -1,6 +1,7 @@
 """Run a trusted finite TLA+ evaluation with a pinned TLC release."""
 
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 import tempfile
@@ -55,8 +56,9 @@ def run(args):
     args.log_dir.mkdir(parents=True, exist_ok=True)
     run_dir = Path(tempfile.mkdtemp(prefix="tlc-", dir=args.log_dir)).resolve()
     log = run_dir / "tlc.log"
+    java = str(Path(args.java).resolve()) if os.sep in args.java else args.java
     command = [
-        args.java, "-cp", str(args.jar.resolve()), "tlc2.TLC", "-noGenerateSpecTE", "-workers", "1",
+        java, "-cp", str(args.jar.resolve()), "tlc2.TLC", "-noGenerateSpecTE", "-workers", "1",
         "-metadir", str(run_dir / "states"), "-config", str(config), str(model),
     ]
     with log.open("wb") as stream:

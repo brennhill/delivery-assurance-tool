@@ -17,6 +17,27 @@ Start with one subsystem from the approved system plan. If its ownership or depe
 
 Every human decision comes from the human owner. The agent may prepare the record from their response. A protected review or authoritative approval record is required for material changes to a guarantee, its exceptions, or required evidence. Keep pending claims and evidence gaps visible.
 
+## Explore behavior and coverage
+
+Build the initial evidence graph from the owner's observable expectations. Walk through success,
+refusal and recovery from each entry point. Ask concrete questions about empty and oversized inputs,
+resource saturation, abrupt worker loss (including OOM kills), concurrent changes, cancellation,
+replay and dependency failures. For each applicable case document the limit or failure point,
+allowed durable effects, recovery owner and independent observation. Show unresolved expectations
+and missing evidence in the graph.
+
+For modeled guarantees, use the state graph and counterexamples to challenge those expectations.
+Trace each action to the actual caller, state writer and transaction boundary. Audit all writers
+and entry points that can affect the invariant, including paths omitted by the model. Tie each
+material gap to an executable check or a pending evidence item. Update the specification with the
+owner when model exploration or code inspection exposes a behavior decision.
+
+Use bounded resource tests for memory, time and input limits. Inject worker loss at meaningful
+durability boundaries in an isolated runtime and verify recovery through the real caller. A model
+can explore the ordering of a crash and a commit. Runtime evidence establishes where the process
+actually stops, what remains durable and how much work is recovered. Verify rejection or bounded
+processing at the declared limit and just above it.
+
 ## Formal verification
 
 Use [create-formal-verification](../create-formal-verification/SKILL.md) by default for guarantees
