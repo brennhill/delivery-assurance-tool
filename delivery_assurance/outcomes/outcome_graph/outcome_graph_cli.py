@@ -35,6 +35,7 @@ from delivery_assurance.outcomes.outcome_graph.outcome_graph_domain import (
     graph_preview,
 )
 from delivery_assurance.outcomes.outcome_graph.outcome_graph_service import publish_graph
+from delivery_assurance.outcomes.outcome_surface.outcome_surface_domain import surface_matrix
 from delivery_assurance.platform.documents import INCOMPLETE, GateError
 from delivery_assurance.traceability.criterion.criterion_service import Config, scan
 
@@ -71,6 +72,10 @@ def _plan(admission: Admission, _: argparse.Namespace) -> Declaration:
         "status": "static-plan-only",
         "operations": sorted(admission.operations),
         "missing_selectors": admission.missing_selectors,
+        "coverage": {
+            name: surface_matrix(contract)
+            for name, contract in sorted(admission.operations.items())
+        },
     }
 
 

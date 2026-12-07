@@ -54,8 +54,12 @@ class OutcomeTests(unittest.TestCase):
             }
             positive[phase] = [{"proof": phase, "assertion": "value"}]
             negative.append({"proof": phase + "-bad", "assertion": "value", "against": phase})
+
+        def excluded():
+            return {"none": {"reason": "not part of this operation", "approval": "APPROVAL-1"}}
+
         self.contract = {
-            "version": 1,
+            "version": 2,
             "operation": "orders.create",
             "owner": "orders",
             "entrypoint": "Create order",
@@ -73,8 +77,31 @@ class OutcomeTests(unittest.TestCase):
                     "criteria": ["orders.SC1"],
                     "proofs": positive,
                     "negative": negative,
+                    "surface": "data",
+                    "conditions": ["normal"],
                 }
             ],
+            "surfaces": {
+                "visual": excluded(),
+                "behavior": excluded(),
+                "data": {"observed_at": "stored order read back after the call"},
+                "side_effects": excluded(),
+            },
+            "conditions": {
+                "normal": {},
+                **{
+                    name: excluded()
+                    for name in (
+                        "concurrent",
+                        "retry",
+                        "partial_failure",
+                        "dependency_failure",
+                        "unauthorized",
+                        "limits",
+                    )
+                },
+            },
+            "relations": excluded(),
         }
         self.catalog = {
             "version": 1,

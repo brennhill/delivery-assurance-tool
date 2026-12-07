@@ -34,6 +34,10 @@ from delivery_assurance.outcomes.outcome_resources.outcome_resources_domain impo
     resource_definition,
     validate_resource_inventory,
 )
+from delivery_assurance.outcomes.outcome_surface.outcome_surface_domain import (
+    SURFACE_FIELDS,
+    surface_definition,
+)
 from delivery_assurance.platform.documents import FINGERPRINT, GateError, matches
 
 KINDS = frozenset(
@@ -64,8 +68,21 @@ CONTRACT_FIELDS = (
     "effects",
     "scenarios",
     "clauses",
+    *SURFACE_FIELDS,
 )
-CLAUSE_FIELDS = ("id", "kind", "scenario", "effects", "expect", "criteria", "proofs", "negative")
+CONTRACT_VERSION = 2
+CLAUSE_FIELDS = (
+    "id",
+    "kind",
+    "scenario",
+    "effects",
+    "expect",
+    "criteria",
+    "proofs",
+    "negative",
+    "conditions",
+)
+CLAUSE_OPTIONAL = ("domain", "surface", "relation")
 
 
 @dataclass(frozen=True)
@@ -453,7 +470,7 @@ def _clause(
     scope: ContractScope,
     covered: set[tuple[str, str]],
 ) -> Declaration:
-    row = mapping(clause, CLAUSE_FIELDS, ("domain",))
+    row = mapping(clause, CLAUSE_FIELDS, CLAUSE_OPTIONAL)
     key = ident(row["id"])
     require(row["kind"] in KINDS, f"{key}: unknown clause kind")
     scenario = ident(row["scenario"])
@@ -478,7 +495,7 @@ def _clauses(
     clauses: dict[str, Declaration] = {}
     covered: set[tuple[str, str]] = set()
     for clause in raw["clauses"]:
-        mapping(clause, CLAUSE_FIELDS, ("domain",))
+        mapping(clause, CLAUSE_FIELDS, CLAUSE_OPTIONAL)
         key = ident(clause["id"])
         require(key not in clauses, f"duplicate clause {key}")
         clauses[key] = _clause(clause, raw, scenarios, scope, covered)
@@ -498,6 +515,7 @@ def _normalized_clause(clause: Declaration) -> Declaration:
         clause,
         effects=identifiers(clause["effects"]),
         criteria=identifiers(clause["criteria"]),
+        conditions=identifiers(clause["conditions"]),
         **({"domain": identifiers(clause["domain"])} if "domain" in clause else {}),
         proofs={
             key: sorted(value, key=lambda row: (row["proof"], row["assertion"]))
@@ -511,8 +529,15 @@ def _normalized_clause(clause: Declaration) -> Declaration:
 
 def contract_definition(raw: object, scope: ContractScope) -> Declaration:
     """Validate and normalize one operation's contract against its catalog scope."""
-    contract = versioned(raw, CONTRACT_FIELDS, ("dispositions", "concurrency", "resources"))
     operation = scope.operation
+    require(
+        not (isinstance(raw, dict) and raw.get("version") == 1),
+        f"{operation}: contract version 1 is no longer accepted; version 2 declares surfaces, "
+        "conditions and relations, and each clause names its surface and conditions",
+    )
+    contract = versioned(
+        raw, CONTRACT_FIELDS, ("dispositions", "concurrency", "resources"), CONTRACT_VERSION
+    )
     require(
         contract["operation"] == operation and contract["owner"] == scope.owner,
         f"{operation}: catalog identity mismatch",
@@ -520,6 +545,7 @@ def contract_definition(raw: object, scope: ContractScope) -> Declaration:
     scenarios = _scenarios(contract)
     clauses = _clauses(contract, scenarios, scope)
     result = dict(contract)
+    result.update(surface_definition(contract, clauses))
     require(
         "asynchronous" not in contract["significance"] or "concurrency" in contract,
         f"{operation}: significant asynchronous operation lacks concurrency invariants",

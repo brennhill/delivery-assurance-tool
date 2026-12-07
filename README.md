@@ -164,11 +164,17 @@ The wrapper supports Python 3.11+. Its one runtime Python dependency is PyYAML, 
 ```sh
 python3.12 -m venv .venv
 . .venv/bin/activate
-python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.5.0'
+python -m pip install 'git+https://github.com/brennhill/delivery-assurance-tool.git@v0.6.0'
 python -m pip install 'git+https://gitlab.eclipse.org/eclipse/tsf/tsf.git@d77dcb1953b568445ca246d2932c073b0b70f934'
 ```
 
 From a source checkout, `python3 -m delivery_assurance --help` also works. Use `--trudag /absolute/path/to/trudag` if the trusted executable is outside your `PATH`. Pin the gate and TSF revisions in CI and validate upgrades against your graph.
+
+### Upgrading from 0.5
+
+Outcome contracts move to version 2, and version 1 contracts are refused. Add `surfaces`,
+`conditions` and `relations` to each contract, and give each clause a `surface` or `relation`
+and its `conditions`. See [Surfaces, conditions and relations](#surfaces-conditions-and-relations).
 
 ### Upgrading from 0.4
 
@@ -747,6 +753,65 @@ exact operation inventory, definition lock (including profile and anchors), and
 a fresh findings document with an empty `open` list. `plan` can report missing
 native selectors; `jobs` and `compile` refuse them. None of these commands claims
 business verification.
+
+### Surfaces, conditions and relations
+
+A version 2 contract says where each clause is observed and under which conditions it holds.
+The contract declares all four surfaces, every standard condition and the relations between
+surfaces. Leaving one out fails admission; to exclude one, mark it `none` with a reason and an
+approval.
+
+| Surface | Observed at |
+| --- | --- |
+| `visual` | The rendered UI: page structure, accessibility tree or pixels |
+| `behavior` | The interface: request and response shapes, results, limits |
+| `data` | Durable state read back after the operation, never the response alone |
+| `side_effects` | Calls, messages and events sent to other systems |
+
+The standard conditions are `normal`, `concurrent`, `retry`, `partial_failure`,
+`dependency_failure`, `unauthorized` and `limits`. A contract can add its own conditions, each
+with a description. A relation is a claim that two surfaces agree, such as the confirmation page
+showing the total that was stored.
+
+```yaml
+version: 2
+operation: orders.place
+# owner, entrypoint, significance, boundaries, effects and scenarios as before
+surfaces:
+  visual: {observed_at: confirmation page}
+  behavior: {observed_at: POST /orders response}
+  data: {observed_at: orders table read back after the call}
+  side_effects: {none: {reason: payment is a separate operation, approval: CHG-142}}
+conditions:
+  normal: {}
+  retry: {}
+  concurrent: {}
+  partial_failure: {}
+  unauthorized: {}
+  limits: {}
+  dependency_failure: {none: {reason: no outbound dependency, approval: CHG-142}}
+relations:
+  - {id: shown-total, between: [visual, data]}
+clauses:
+  - id: total-correct
+    surface: data
+    conditions: [normal, concurrent, retry]
+    # kind, scenario, effects, expect, criteria, proofs and negative as before
+  - id: confirmation-matches-stored
+    relation: shown-total
+    conditions: [normal]
+    # ...
+```
+
+Each clause names exactly one `surface` or one `relation`, plus at least one condition.
+Admission refuses:
+
+- a surface, condition or relation that no clause covers;
+- a clause that uses a surface or condition marked `none`;
+- a relation between a surface marked `none` and another.
+
+`outcomes plan` prints a `coverage` matrix for each operation. The matrix lists the clauses
+covering each surface, condition and relation, and the approved reason for each `none`.
 
 ### Protected profiles and system selection
 

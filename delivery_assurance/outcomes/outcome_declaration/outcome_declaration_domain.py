@@ -73,11 +73,14 @@ def outcome_digest(value: object, kind: str) -> str:
 
 
 def versioned(
-    data: object, required: Collection[str], optional: Collection[str] = ()
+    data: object, required: Collection[str], optional: Collection[str] = (), version: int = 1
 ) -> Declaration:
-    """Return a version 1 object with every required and only known fields."""
+    """Return an object of ``version`` with every required and only known fields."""
     result = mapping(data, ("version", *required), optional)
-    require(type(result["version"]) is int and result["version"] == 1, "expected integer version 1")
+    require(
+        type(result["version"]) is int and result["version"] == version,
+        f"expected integer version {version}",
+    )
     return result
 
 
